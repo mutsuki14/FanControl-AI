@@ -59,9 +59,9 @@ namespace FanControl.AIPlugin
             var rule = _rules[fanId];
             return allTemperatures
                 .Where(t => rule.SensorIds!.Any(s =>
-                    t.Key.Contains(s, System.StringComparison.OrdinalIgnoreCase) ||
+                    t.Key.IndexOf(s, System.StringComparison.OrdinalIgnoreCase) >= 0 ||
                     t.Key.EndsWith("_trend") && t.Key.Replace("_trend", "")
-                        .Contains(s, System.StringComparison.OrdinalIgnoreCase)))
+                        .IndexOf(s, System.StringComparison.OrdinalIgnoreCase) >= 0))
                 .ToDictionary(t => t.Key, t => t.Value);
         }
 

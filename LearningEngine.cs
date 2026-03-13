@@ -257,7 +257,7 @@ namespace FanControl.AIPlugin
             {
                 var data = new LearningData
                 {
-                    Records = _records.TakeLast(1000).ToList(), // 只保存最近 1000 条
+                    Records = _records.Skip(Math.Max(0, _records.Count - 1000)).ToList(), // 只保存最近 1000 条
                     Rules = new List<LearnedRule>(_learnedRules.Values),
                     LastSaved = DateTime.Now
                 };

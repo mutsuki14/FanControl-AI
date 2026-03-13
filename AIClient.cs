@@ -337,15 +337,15 @@ namespace FanControl.AIPlugin
                     return GetFallbackSpeeds(fanIds);
                 }
 
-                var jsonContent = ExtractJsonFromContent(content);
+                var jsonContent = ExtractJsonFromContent(content ?? string.Empty);
 
                 if (string.IsNullOrWhiteSpace(jsonContent))
                 {
-                    _logAction?.Invoke($"Cannot extract JSON from AI response: {TruncateForLog(content, 300)}");
+                    _logAction?.Invoke($"Cannot extract JSON from AI response: {TruncateForLog(content ?? string.Empty, 300)}");
                     return GetFallbackSpeeds(fanIds);
                 }
 
-                var fanData = JObject.Parse(jsonContent);
+                var fanData = JObject.Parse(jsonContent!);
                 var fans = (fanData["fans"] as JObject) ?? fanData;
 
                 foreach (var prop in fans.Properties())

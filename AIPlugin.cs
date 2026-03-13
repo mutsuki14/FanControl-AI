@@ -440,7 +440,7 @@ namespace FanControl.AIPlugin
                 {
                     temperatures = temperatures
                         .Where(kvp => config.TemperatureSensorIds
-                            .Any(id => kvp.Key.Contains(id, StringComparison.OrdinalIgnoreCase)) ||
+                            .Any(id => kvp.Key.IndexOf(id, StringComparison.OrdinalIgnoreCase) >= 0) ||
                                       kvp.Key.EndsWith("_trend"))
                         .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
                 }

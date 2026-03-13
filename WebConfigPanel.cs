@@ -209,8 +209,8 @@ namespace FanControl.AIPlugin
                 var data = JsonConvert.DeserializeAnonymousType(body, new { scene = "" });
                 if (!string.IsNullOrWhiteSpace(data?.scene))
                 {
-                    SwitchScene?.Invoke(data.scene);
-                    return JsonConvert.SerializeObject(new { success = true, scene = data.scene });
+                    SwitchScene?.Invoke(data!.scene!);
+                    return JsonConvert.SerializeObject(new { success = true, scene = data!.scene });
                 }
                 return "{\"error\":\"Missing scene name\"}";
             }

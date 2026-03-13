@@ -42,4 +42,9 @@
     <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="8.0.0" />
   </ItemGroup>
 
+  <!-- net48 需要显式引用 System.Net.Http -->
+  <ItemGroup Condition="'$(TargetFramework)'=='net48'">
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+
 </Project>

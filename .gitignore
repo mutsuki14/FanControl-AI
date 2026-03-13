@@ -40,3 +40,5 @@ project.lock.json
 .DS_Store
 Thumbs.db
 desktop.ini
+release_packages/
+Dlls/
