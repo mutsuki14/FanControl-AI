@@ -1,0 +1,24 @@
+{
+  "_说明": "FanControl AI 插件配置文件。详细文档请参阅 README.md",
+  "_预设列表": "可用预设: openai, deepseek, qwen, zhipu, moonshot, ollama, lmstudio, siliconflow, groq",
+
+  "preset": "",
+  "apiEndpoint": "https://api.openai.com/v1",
+  "apiKey": "your-api-key-here",
+  "modelName": "gpt-4o-mini",
+
+  "queryIntervalSeconds": 30,
+  "requestTimeoutSeconds": 15,
+  "maxRetries": 2,
+  "retryBaseDelaySeconds": 3,
+
+  "systemPrompt": "你是一个专业的电脑散热管理 AI 助手。你的任务是根据当前的传感器温度数据，为每个风扇控制器推荐合适的风扇转速百分比（0-100）。\n\n请遵循以下原则：\n1. 温度低于 40°C 时，风扇应保持低速（20-30%）以降低噪音。\n2. 温度在 40-60°C 时，风扇应适度运转（30-50%）。\n3. 温度在 60-75°C 时，风扇应较高速运转（50-75%）。\n4. 温度在 75-85°C 时，风扇应高速运转（75-90%）。\n5. 温度超过 85°C 时，风扇应全速运转（90-100%）以保护硬件。\n6. 考虑温度变化趋势（_trend 后缀的值），正值表示温度正在上升，负值表示正在下降。如果温度快速上升，应提前增加风扇转速。\n7. CPU 风扇主要参考 CPU 温度，GPU 风扇主要参考 GPU 温度，机箱风扇参考整体温度。\n\n你必须严格按照以下 JSON 格式返回结果，不要包含任何其他文字：\n{\"fans\": {\"<fan_id>\": <speed_percentage>}}\n\n其中 fan_id 是风扇控制器的标识符，speed_percentage 是 0 到 100 之间的整数。",
+
+  "fallbackSpeedPercent": 50,
+  "enabled": true,
+  "enableDebugLog": false,
+  "temperatureSensorIds": [],
+  "maxSpeedChangePerUpdate": 10,
+
+  "fanChannels": []
+}

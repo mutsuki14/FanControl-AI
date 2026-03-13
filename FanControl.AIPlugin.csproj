@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net48;net8.0-windows</TargetFrameworks>
+    <RootNamespace>FanControl.AIPlugin</RootNamespace>
+    <AssemblyName>FanControl.AIPlugin</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)'=='Release'">
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <!--
+    正式编译模式：引用 FanControl.Plugins.dll
+    请将 FanControl 安装目录中的 FanControl.Plugins.dll 复制到 Dlls 文件夹
+  -->
+  <ItemGroup Condition="'$(Configuration)'!='Stub'">
+    <Reference Include="FanControl.Plugins">
+      <HintPath>Dlls\FanControl.Plugins.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- 排除存根文件 -->
+    <Compile Remove="Stubs\**" />
+  </ItemGroup>
+
+  <!--
+    存根编译模式：使用内置的接口存根进行编译验证
+    使用方法: dotnet build -c Stub
+  -->
+  <PropertyGroup Condition="'$(Configuration)'=='Stub'">
+    <DefineConstants>$(DefineConstants);USE_STUBS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+</Project>
