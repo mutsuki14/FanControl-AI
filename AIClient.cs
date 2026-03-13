@@ -2,6 +2,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
@@ -12,7 +13,7 @@ namespace FanControl.AIPlugin
 {
     /// <summary>
     /// AI 大模型客户端，通过 OpenAI 兼容 API 与各种大模型通信。
-    /// 支持 OpenAI、DeepSeek、通义千问、Ollama 等兼容 OpenAI API 格式的模型。
+    /// 集成多语言 Prompt、负载感知、风扇映射、用量统计等功能。
     /// </summary>
     public class AIClient : IDisposable
     {
@@ -21,8 +22,14 @@ namespace FanControl.AIPlugin
         private readonly Action<string>? _logAction;
         private bool _disposed;
 
-        // 保存上一次的推荐结果，用于在 AI 返回部分结果时补全
+        // 上次推荐结果
         private Dictionary<string, int>? _lastRecommendation;
+
+        // 外部注入的增强模块
+        public SceneManager? SceneManager { get; set; }
+        public FanMapping? FanMapping { get; set; }
+        public SystemLoadCollector? SystemLoadCollector { get; set; }
+        public UsageTracker? UsageTracker { get; set; }
 
         public AIClient(AIConfig config, Action<string>? logAction = null)
         {
@@ -39,7 +46,6 @@ namespace FanControl.AIPlugin
                 Timeout = TimeSpan.FromSeconds(_config.RequestTimeoutSeconds)
             };
 
-            // 本地部署模型（Ollama、LM Studio）不需要 API Key
             if (!string.IsNullOrWhiteSpace(_config.ApiKey) &&
                 _config.ApiKey != "your-api-key-here")
             {
@@ -47,12 +53,11 @@ namespace FanControl.AIPlugin
                     new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _config.ApiKey);
             }
 
-            _httpClient.DefaultRequestHeaders.Add("User-Agent", "FanControl.AIPlugin/1.0");
+            _httpClient.DefaultRequestHeaders.Add("User-Agent", "FanControl.AIPlugin/2.0");
         }
 
         /// <summary>
-        /// 向 AI 模型发送温度数据，获取风扇转速建议。
-        /// 内置指数退避重试机制。
+        /// 向 AI 模型发送温度数据，获取风扇转速建议。内置指数退避重试。
         /// </summary>
         public async Task<Dictionary<string, int>> GetFanSpeedRecommendationAsync(
             Dictionary<string, float> temperatureData,
@@ -60,6 +65,7 @@ namespace FanControl.AIPlugin
             CancellationToken cancellationToken = default)
         {
             Exception? lastException = null;
+            int retryCount = 0;
 
             for (int attempt = 0; attempt <= _config.MaxRetries; attempt++)
             {
@@ -67,45 +73,49 @@ namespace FanControl.AIPlugin
                 {
                     if (attempt > 0)
                     {
-                        // 指数退避等待
+                        retryCount++;
                         var delay = _config.RetryBaseDelaySeconds * (int)Math.Pow(2, attempt - 1);
-                        _logAction?.Invoke($"[AIPlugin] 第 {attempt} 次重试，等待 {delay} 秒...");
+                        _logAction?.Invoke($"Retry {attempt}, waiting {delay}s...");
                         await Task.Delay(TimeSpan.FromSeconds(delay), cancellationToken);
                     }
 
+                    var sw = Stopwatch.StartNew();
                     var result = await SendRequestAsync(temperatureData, fanIds, cancellationToken);
+                    sw.Stop();
 
-                    // 补全缺失的风扇 ID（使用上次推荐值或后备值）
+                    // 补全缺失的风扇 ID
                     foreach (var fanId in fanIds)
                     {
                         if (!result.ContainsKey(fanId))
                         {
-                            if (_lastRecommendation != null && _lastRecommendation.TryGetValue(fanId, out int lastSpeed))
-                            {
-                                result[fanId] = lastSpeed;
-                            }
-                            else
-                            {
-                                result[fanId] = _config.FallbackSpeedPercent;
-                            }
+                            result[fanId] = _lastRecommendation != null &&
+                                            _lastRecommendation.TryGetValue(fanId, out int lastSpeed)
+                                ? lastSpeed
+                                : _config.FallbackSpeedPercent;
                         }
                     }
 
                     _lastRecommendation = new Dictionary<string, int>(result);
+
+                    // 记录用量统计
+                    UsageTracker?.RecordCall(true, 0, 0, sw.ElapsedMilliseconds, retryCount);
+
                     return result;
                 }
                 catch (OperationCanceledException)
                 {
-                    throw; // 不重试取消操作
+                    throw;
                 }
                 catch (Exception ex)
                 {
                     lastException = ex;
-                    _logAction?.Invoke($"[AIPlugin] 请求失败 (尝试 {attempt + 1}/{_config.MaxRetries + 1}): {ex.Message}");
+                    _logAction?.Invoke($"Request failed (attempt {attempt + 1}/{_config.MaxRetries + 1}): {ex.Message}");
                 }
             }
 
-            throw lastException ?? new Exception("AI 请求失败，已用尽所有重试次数。");
+            // 全部失败，记录统计
+            UsageTracker?.RecordCall(false, 0, 0, 0, retryCount);
+            throw lastException ?? new Exception("AI request failed after all retries.");
         }
 
         /// <summary>
@@ -117,25 +127,26 @@ namespace FanControl.AIPlugin
             CancellationToken cancellationToken)
         {
             if (_httpClient == null)
-            {
                 throw new InvalidOperationException("HTTP client not initialized.");
-            }
+
+            // 构建系统提示词
+            var systemPrompt = BuildSystemPrompt();
 
             // 构建用户消息
             var userMessage = BuildUserMessage(temperatureData, fanIds);
 
             if (_config.EnableDebugLog)
             {
-                _logAction?.Invoke($"[AIPlugin] 发送请求到 AI:\n{userMessage}");
+                _logAction?.Invoke($"[System Prompt]:\n{systemPrompt}");
+                _logAction?.Invoke($"[User Message]:\n{userMessage}");
             }
 
-            // 构建 OpenAI 兼容的请求体
             var requestBody = new
             {
                 model = _config.ModelName,
                 messages = new[]
                 {
-                    new { role = "system", content = _config.SystemPrompt },
+                    new { role = "system", content = systemPrompt },
                     new { role = "user", content = userMessage }
                 },
                 temperature = 0.2,
@@ -144,52 +155,92 @@ namespace FanControl.AIPlugin
 
             var jsonContent = JsonConvert.SerializeObject(requestBody);
             var httpContent = new StringContent(jsonContent, Encoding.UTF8, "application/json");
-
-            // 构建完整的 API URL
             var apiUrl = BuildApiUrl();
 
-            _logAction?.Invoke($"[AIPlugin] 正在请求 AI 模型: {_config.ModelName} @ {apiUrl}");
+            _logAction?.Invoke($"Requesting AI: {_config.ModelName} @ {apiUrl}");
 
             var response = await _httpClient.PostAsync(apiUrl, httpContent, cancellationToken);
             var responseContent = await response.Content.ReadAsStringAsync();
 
             if (_config.EnableDebugLog)
             {
-                _logAction?.Invoke($"[AIPlugin] AI 响应 (HTTP {response.StatusCode}):\n{responseContent}");
+                _logAction?.Invoke($"AI response (HTTP {response.StatusCode}):\n{responseContent}");
             }
 
             if (!response.IsSuccessStatusCode)
             {
                 throw new HttpRequestException(
-                    $"AI API 请求失败 (HTTP {(int)response.StatusCode}): {TruncateForLog(responseContent, 200)}");
+                    $"AI API error (HTTP {(int)response.StatusCode}): {TruncateForLog(responseContent, 200)}");
             }
 
-            // 解析响应
             return ParseAIResponse(responseContent, fanIds);
         }
 
         /// <summary>
-        /// 构建发送给 AI 的用户消息，包含温度数据和趋势信息。
+        /// 构建系统提示词，集成场景模式、多语言和风扇映射信息。
+        /// </summary>
+        private string BuildSystemPrompt()
+        {
+            // 如果用户自定义了 SystemPrompt，优先使用
+            if (!string.IsNullOrWhiteSpace(_config.SystemPrompt))
+            {
+                var prompt = _config.SystemPrompt;
+
+                // 附加场景信息
+                if (SceneManager != null)
+                {
+                    prompt += SceneManager.GetScenePromptSuffix();
+                }
+
+                // 附加风扇映射信息
+                if (FanMapping != null && FanMapping.HasRules)
+                {
+                    prompt += FanMapping.GetMappingDescription();
+                }
+
+                return prompt;
+            }
+
+            // 使用多语言 Prompt 管理器
+            var language = _config.Language ?? "zh";
+            var basePrompt = PromptManager.GetSystemPrompt(language);
+
+            // 附加场景信息
+            if (SceneManager != null)
+            {
+                basePrompt += SceneManager.GetScenePromptSuffix();
+            }
+
+            // 附加风扇映射信息
+            if (FanMapping != null && FanMapping.HasRules)
+            {
+                basePrompt += FanMapping.GetMappingDescription();
+            }
+
+            return basePrompt;
+        }
+
+        /// <summary>
+        /// 构建用户消息，包含温度数据、趋势、负载和上次推荐。
         /// </summary>
         private string BuildUserMessage(Dictionary<string, float> temperatureData, List<string> fanIds)
         {
-            var sb = new StringBuilder();
-            sb.AppendLine("当前传感器温度数据：");
+            var language = _config.Language ?? "zh";
+            var templates = PromptManager.GetTemplates(language);
 
-            // 分离实际温度和趋势数据
+            var sb = new StringBuilder();
+            sb.AppendLine(templates.SensorHeader);
+
+            // 分离温度和趋势
             var temps = new Dictionary<string, float>();
             var trends = new Dictionary<string, float>();
 
             foreach (var kvp in temperatureData)
             {
                 if (kvp.Key.EndsWith("_trend"))
-                {
                     trends[kvp.Key.Replace("_trend", "")] = kvp.Value;
-                }
                 else
-                {
                     temps[kvp.Key] = kvp.Value;
-                }
             }
 
             foreach (var kvp in temps)
@@ -197,27 +248,34 @@ namespace FanControl.AIPlugin
                 var trendStr = "";
                 if (trends.TryGetValue(kvp.Key, out float trend))
                 {
-                    if (trend > 1.0f) trendStr = " [快速上升 ↑↑]";
-                    else if (trend > 0.3f) trendStr = " [缓慢上升 ↑]";
-                    else if (trend < -1.0f) trendStr = " [快速下降 ↓↓]";
-                    else if (trend < -0.3f) trendStr = " [缓慢下降 ↓]";
-                    else trendStr = " [稳定 →]";
+                    if (trend > 1.0f) trendStr = templates.TrendRapidUp;
+                    else if (trend > 0.3f) trendStr = templates.TrendSlowUp;
+                    else if (trend < -1.0f) trendStr = templates.TrendRapidDown;
+                    else if (trend < -0.3f) trendStr = templates.TrendSlowDown;
+                    else trendStr = templates.TrendStable;
                 }
                 sb.AppendLine($"  - {kvp.Key}: {kvp.Value:F1}°C{trendStr}");
             }
 
+            // 系统负载信息
+            if (SystemLoadCollector != null && SystemLoadCollector.IsAvailable)
+            {
+                sb.AppendLine();
+                sb.Append(SystemLoadCollector.GetLoadSummary(templates));
+            }
+
             sb.AppendLine();
-            sb.AppendLine("需要控制的风扇 ID 列表：");
+            sb.AppendLine(templates.FanHeader);
             foreach (var fanId in fanIds)
             {
                 sb.AppendLine($"  - {fanId}");
             }
 
-            // 如果有上次推荐结果，也提供给 AI 作为参考
+            // 上次推荐
             if (_lastRecommendation != null && _lastRecommendation.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine("上一次推荐的风扇转速（供参考，避免频繁大幅变动）：");
+                sb.AppendLine(templates.LastRecommendation);
                 foreach (var kvp in _lastRecommendation)
                 {
                     sb.AppendLine($"  - {kvp.Key}: {kvp.Value}%");
@@ -225,49 +283,34 @@ namespace FanControl.AIPlugin
             }
 
             sb.AppendLine();
-            sb.AppendLine("请根据以上温度数据，为每个风扇推荐合适的转速百分比（0-100）。");
+            sb.AppendLine(templates.Instruction);
 
             return sb.ToString();
         }
 
         /// <summary>
         /// 构建 API 请求 URL。
-        /// 智能处理各种端点格式。
         /// </summary>
         private string BuildApiUrl()
         {
             var endpoint = _config.ApiEndpoint.TrimEnd('/');
 
-            // 如果端点已经包含 /chat/completions，直接使用
             if (endpoint.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
-            {
                 return endpoint;
-            }
 
-            // 如果端点以 /v1 或 /v4 等版本号结尾，追加 /chat/completions
-            if (System.Text.RegularExpressions.Regex.IsMatch(endpoint, @"/v\d+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-            {
+            if (System.Text.RegularExpressions.Regex.IsMatch(endpoint, @"/v\d+$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 return endpoint + "/chat/completions";
-            }
 
-            // 如果端点以 /compatible-mode/v1 结尾（通义千问），追加 /chat/completions
-            if (endpoint.EndsWith("/compatible-mode/v1", StringComparison.OrdinalIgnoreCase))
-            {
+            if (endpoint.EndsWith("/compatible-mode/v1", StringComparison.OrdinalIgnoreCase) ||
+                endpoint.EndsWith("/openai/v1", StringComparison.OrdinalIgnoreCase))
                 return endpoint + "/chat/completions";
-            }
 
-            // 如果端点以 /openai/v1 结尾（Groq），追加 /chat/completions
-            if (endpoint.EndsWith("/openai/v1", StringComparison.OrdinalIgnoreCase))
-            {
-                return endpoint + "/chat/completions";
-            }
-
-            // 默认追加 /v1/chat/completions
             return endpoint + "/v1/chat/completions";
         }
 
         /// <summary>
-        /// 解析 AI 的 JSON 响应，提取风扇转速建议。
+        /// 解析 AI 的 JSON 响应。
         /// </summary>
         private Dictionary<string, int> ParseAIResponse(string responseJson, List<string> fanIds)
         {
@@ -276,37 +319,37 @@ namespace FanControl.AIPlugin
             try
             {
                 var responseObj = JObject.Parse(responseJson);
-
-                // 从 OpenAI 兼容格式中提取 assistant 消息内容
                 var content = responseObj["choices"]?[0]?["message"]?["content"]?.ToString();
+
+                // 尝试提取 Token 用量
+                var usage = responseObj["usage"];
+                if (usage != null && UsageTracker != null)
+                {
+                    var inputTokens = usage["prompt_tokens"]?.Value<int>() ?? 0;
+                    var outputTokens = usage["completion_tokens"]?.Value<int>() ?? 0;
+                    // 更新最近一次记录的 Token 数（覆盖之前记录的 0）
+                    UsageTracker.RecordCall(true, inputTokens, outputTokens, 0, 0);
+                }
 
                 if (string.IsNullOrWhiteSpace(content))
                 {
-                    _logAction?.Invoke("[AIPlugin] AI 响应中未找到有效内容。");
+                    _logAction?.Invoke("No valid content in AI response.");
                     return GetFallbackSpeeds(fanIds);
                 }
 
-                // 尝试从内容中提取 JSON
                 var jsonContent = ExtractJsonFromContent(content);
 
                 if (string.IsNullOrWhiteSpace(jsonContent))
                 {
-                    _logAction?.Invoke($"[AIPlugin] 无法从 AI 响应中提取 JSON: {TruncateForLog(content, 300)}");
+                    _logAction?.Invoke($"Cannot extract JSON from AI response: {TruncateForLog(content, 300)}");
                     return GetFallbackSpeeds(fanIds);
                 }
 
                 var fanData = JObject.Parse(jsonContent);
-                var fans = fanData["fans"] as JObject;
-
-                if (fans == null)
-                {
-                    // 尝试直接将整个 JSON 作为 fans 字典解析
-                    fans = fanData;
-                }
+                var fans = (fanData["fans"] as JObject) ?? fanData;
 
                 foreach (var prop in fans.Properties())
                 {
-                    // 跳过非风扇数据的属性
                     if (prop.Name.StartsWith("_")) continue;
 
                     if (prop.Value.Type == JTokenType.Integer || prop.Value.Type == JTokenType.Float)
@@ -320,11 +363,11 @@ namespace FanControl.AIPlugin
                     }
                 }
 
-                _logAction?.Invoke($"[AIPlugin] AI 推荐风扇转速: {JsonConvert.SerializeObject(result)}");
+                _logAction?.Invoke($"AI recommended speeds: {JsonConvert.SerializeObject(result)}");
             }
             catch (Exception ex)
             {
-                _logAction?.Invoke($"[AIPlugin] 解析 AI 响应失败: {ex.Message}");
+                _logAction?.Invoke($"Failed to parse AI response: {ex.Message}");
                 return GetFallbackSpeeds(fanIds);
             }
 
@@ -333,85 +376,61 @@ namespace FanControl.AIPlugin
 
         /// <summary>
         /// 从 AI 响应内容中提取 JSON 字符串。
-        /// AI 可能在 JSON 前后包含额外文字或 Markdown 代码块。
         /// </summary>
         private string? ExtractJsonFromContent(string content)
         {
             content = content.Trim();
 
-            // 尝试直接解析（最理想的情况）
+            // 直接解析
             if (content.StartsWith("{"))
             {
-                try
-                {
-                    JObject.Parse(content);
-                    return content;
-                }
-                catch
-                {
-                    // 不是有效 JSON，继续尝试其他方式
-                }
+                try { JObject.Parse(content); return content; }
+                catch { }
             }
 
-            // 尝试提取 ```json 代码块
+            // ```json 代码块
             var codeBlockStart = content.IndexOf("```json", StringComparison.OrdinalIgnoreCase);
             if (codeBlockStart >= 0)
             {
                 var jsonStart = content.IndexOf('\n', codeBlockStart) + 1;
                 var jsonEnd = content.IndexOf("```", jsonStart);
                 if (jsonEnd > jsonStart)
-                {
                     return content.Substring(jsonStart, jsonEnd - jsonStart).Trim();
-                }
             }
 
-            // 尝试提取普通 ``` 代码块
+            // ``` 代码块
             codeBlockStart = content.IndexOf("```", StringComparison.OrdinalIgnoreCase);
             if (codeBlockStart >= 0)
             {
                 var jsonStart = content.IndexOf('\n', codeBlockStart) + 1;
                 var jsonEnd = content.IndexOf("```", jsonStart);
                 if (jsonEnd > jsonStart)
-                {
                     return content.Substring(jsonStart, jsonEnd - jsonStart).Trim();
-                }
             }
 
-            // 尝试找到第一个 { 和最后一个 }
+            // 花括号提取
             var firstBrace = content.IndexOf('{');
             var lastBrace = content.LastIndexOf('}');
             if (firstBrace >= 0 && lastBrace > firstBrace)
             {
                 var candidate = content.Substring(firstBrace, lastBrace - firstBrace + 1);
-                try
-                {
-                    JObject.Parse(candidate);
-                    return candidate;
-                }
-                catch
-                {
-                    // 提取的内容不是有效 JSON
-                }
+                try { JObject.Parse(candidate); return candidate; }
+                catch { }
             }
 
             return null;
         }
 
-        /// <summary>
-        /// 获取后备风扇转速（当 AI 不可用时使用）。
-        /// </summary>
         private Dictionary<string, int> GetFallbackSpeeds(List<string> fanIds)
         {
             var result = new Dictionary<string, int>();
             foreach (var id in fanIds)
-            {
                 result[id] = _config.FallbackSpeedPercent;
-            }
             return result;
         }
 
         /// <summary>
-        /// 测试 API 连接是否正常。
+        /// 测试 API 连接。
         /// </summary>
         public async Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
         {
@@ -424,19 +443,15 @@ namespace FanControl.AIPlugin
             }
             catch (Exception ex)
             {
-                _logAction?.Invoke($"[AIPlugin] API 连接测试失败: {ex.Message}");
+                _logAction?.Invoke($"API connection test failed: {ex.Message}");
                 return false;
             }
         }
 
-        /// <summary>
-        /// 截断字符串用于日志输出，避免日志过长。
-        /// </summary>
         private static string TruncateForLog(string text, int maxLength)
         {
-            if (string.IsNullOrEmpty(text) || text.Length <= maxLength)
-                return text;
-            return text.Substring(0, maxLength) + "...(已截断)";
+            if (string.IsNullOrEmpty(text) || text.Length <= maxLength) return text;
+            return text.Substring(0, maxLength) + "...(truncated)";
         }
 
         public void Dispose()

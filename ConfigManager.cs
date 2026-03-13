@@ -7,7 +7,7 @@ namespace FanControl.AIPlugin
 {
     /// <summary>
     /// 管理 AI 插件的配置文件读写。
-    /// 配置文件位于 FanControl 的 Configurations 目录下。
+    /// 支持配置热重载。
     /// </summary>
     public class ConfigManager
     {
@@ -17,25 +17,25 @@ namespace FanControl.AIPlugin
 
         public AIConfig Config { get; private set; }
 
+        /// <summary>配置文件变更事件。</summary>
+        public event Action? OnConfigReloaded;
+
         public ConfigManager(Action<string>? logAction = null)
         {
             _logAction = logAction;
 
-            // FanControl 的配置目录通常与可执行文件同级的 Configurations 文件夹
             var baseDir = AppDomain.CurrentDomain.BaseDirectory;
             var configDir = Path.Combine(baseDir, "Configurations");
 
             if (!Directory.Exists(configDir))
-            {
                 configDir = baseDir;
-            }
 
             _configPath = Path.Combine(configDir, CONFIG_FILE_NAME);
             Config = new AIConfig();
         }
 
         /// <summary>
-        /// 加载配置文件。如果文件不存在，则创建带有详细注释的默认配置文件。
+        /// 加载配置文件。如果文件不存在，则创建默认配置文件。
         /// </summary>
         public AIConfig Load()
         {
@@ -49,21 +49,19 @@ namespace FanControl.AIPlugin
                     if (config != null)
                     {
                         Config = config;
-                        // 如果设置了预设，应用预设配置
                         Config.ApplyPresetIfNeeded();
-                        _logAction?.Invoke($"[AIPlugin] 配置文件已加载: {_configPath}");
+                        _logAction?.Invoke($"Config loaded: {_configPath}");
                         return Config;
                     }
                 }
 
-                // 配置文件不存在或解析失败，创建默认配置
-                _logAction?.Invoke($"[AIPlugin] 配置文件未找到，正在创建默认配置: {_configPath}");
+                _logAction?.Invoke($"Config not found, creating default: {_configPath}");
                 Config = new AIConfig();
                 SaveWithComments();
             }
             catch (Exception ex)
             {
-                _logAction?.Invoke($"[AIPlugin] 加载配置文件失败: {ex.Message}");
+                _logAction?.Invoke($"Failed to load config: {ex.Message}");
                 Config = new AIConfig();
             }
 
@@ -71,7 +69,17 @@ namespace FanControl.AIPlugin
         }
 
         /// <summary>
-        /// 将当前配置保存到文件。
+        /// 重新加载配置（用于热重载）。
+        /// </summary>
+        public AIConfig Reload()
+        {
+            var newConfig = Load();
+            OnConfigReloaded?.Invoke();
+            return newConfig;
+        }
+
+        /// <summary>
+        /// 保存当前配置到文件。
         /// </summary>
         public void Save()
         {
@@ -79,23 +87,31 @@ namespace FanControl.AIPlugin
             {
                 var dir = Path.GetDirectoryName(_configPath);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                {
                     Directory.CreateDirectory(dir);
-                }
 
                 var json = JsonConvert.SerializeObject(Config, Formatting.Indented);
                 File.WriteAllText(_configPath, json, Encoding.UTF8);
-                _logAction?.Invoke($"[AIPlugin] 配置文件已保存: {_configPath}");
+                _logAction?.Invoke($"Config saved: {_configPath}");
             }
             catch (Exception ex)
             {
-                _logAction?.Invoke($"[AIPlugin] 保存配置文件失败: {ex.Message}");
+                _logAction?.Invoke($"Failed to save config: {ex.Message}");
             }
         }
 
         /// <summary>
-        /// 保存配置文件，并在文件头部添加使用说明注释。
-        /// JSON 不支持注释，因此通过在配置中添加 _comment 字段来实现。
+        /// 保存配置并更新配置对象。
+        /// </summary>
+        public void SaveConfig(AIConfig newConfig)
+        {
+            Config = newConfig;
+            Config.ApplyPresetIfNeeded();
+            Save();
+            OnConfigReloaded?.Invoke();
+        }
+
+        /// <summary>
+        /// 保存带有说明字段的默认配置文件。
         /// </summary>
         private void SaveWithComments()
         {
@@ -103,15 +119,14 @@ namespace FanControl.AIPlugin
             {
                 var dir = Path.GetDirectoryName(_configPath);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                {
                     Directory.CreateDirectory(dir);
-                }
 
-                // 创建一个带有说明字段的配置对象
                 var configWithHelp = new
                 {
                     _说明 = "FanControl AI 插件配置文件。详细文档请参阅 README.md",
                     _预设列表 = "可用预设: openai, deepseek, qwen, zhipu, moonshot, ollama, lmstudio, siliconflow, groq",
+
+                    // 基础配置
                     Config.Preset,
                     Config.ApiEndpoint,
                     Config.ApiKey,
@@ -126,17 +141,71 @@ namespace FanControl.AIPlugin
                     Config.MaxSpeedChangePerUpdate,
                     Config.FanChannels,
                     Config.MaxRetries,
-                    Config.RetryBaseDelaySeconds
+                    Config.RetryBaseDelaySeconds,
+
+                    // 场景模式
+                    Config.DefaultScene,
+                    Config.CustomScenes,
+
+                    // 安全保护
+                    Config.EmergencyCriticalTemp,
+                    Config.EmergencyRecoveryTemp,
+                    Config.EmergencyFanSpeed,
+                    Config.EmergencyMinDuration,
+
+                    // 多语言
+                    Config.Language,
+
+                    // 缓存
+                    Config.EnableCache,
+                    Config.CacheTemperatureThreshold,
+                    Config.CacheMaxAgeSeconds,
+
+                    // 风扇映射
+                    Config.FanMappings,
+
+                    // 负载感知
+                    Config.EnableSystemLoad,
+
+                    // 学习模式
+                    Config.EnableLearning,
+                    Config.LearningMinRecords,
+                    Config.LearningConfidenceThreshold,
+
+                    // 定时任务
+                    Config.ScheduleRules,
+
+                    // Webhook
+                    Config.WebhookEnabled,
+                    Config.WebhookUrl,
+                    Config.WebhookType,
+                    Config.WebhookMinInterval,
+
+                    // Web 面板
+                    Config.EnableWebPanel,
+                    Config.WebPanelPort,
+
+                    // 日志
+                    Config.EnableFileLog,
+                    Config.LogLevel,
+                    Config.LogMaxSizeMB,
+                    Config.LogMaxFiles,
+
+                    // 用量统计
+                    Config.InputPricePer1KTokens,
+                    Config.OutputPricePer1KTokens,
+
+                    // 曲线导出
+                    Config.CurveExportDirectory
                 };
 
                 var json = JsonConvert.SerializeObject(configWithHelp, Formatting.Indented);
                 File.WriteAllText(_configPath, json, Encoding.UTF8);
-                _logAction?.Invoke($"[AIPlugin] 默认配置文件已创建: {_configPath}");
+                _logAction?.Invoke($"Default config created: {_configPath}");
             }
             catch (Exception ex)
             {
-                _logAction?.Invoke($"[AIPlugin] 创建默认配置文件失败: {ex.Message}");
-                // 回退到普通保存
+                _logAction?.Invoke($"Failed to create default config: {ex.Message}");
                 Save();
             }
         }

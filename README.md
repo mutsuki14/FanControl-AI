@@ -1,191 +1,450 @@
-# FanControl.AIPlugin
+# FanControl.AIPlugin - AI 智能风扇控制插件
 
-一个为 [FanControl](https://github.com/Rem0o/FanControl.Releases) 开发的 **AI 智能风扇控制插件**。通过接入大语言模型（LLM），让 AI 根据您电脑的实时温度数据，智能推荐并控制风扇转速。
+<p align="center">
+  <strong>让 AI 大模型为你的电脑智能调控风扇转速</strong>
+</p>
 
-## 功能特点
+---
 
-- **AI 智能控制**：将温度数据发送给大模型，由 AI 决定最佳散热策略
-- **广泛兼容**：支持任何兼容 OpenAI API 格式的大模型
-- **多模型预设**：内置 OpenAI、DeepSeek、通义千问、智谱、Moonshot、Ollama 等预设，一键配置
-- **本地模型支持**：支持 Ollama、LM Studio 等本地部署方案，无需 API Key，完全免费
-- **高度自定义**：可完全自定义系统提示词（System Prompt），打造专属散热逻辑
-- **自定义风扇通道**：可配置任意数量的风扇控制通道
-- **温度趋势分析**：自动检测温度变化趋势，提前调整风扇转速
-- **平滑过渡**：内置转速平滑变化机制，避免风扇忽快忽慢
-- **指数退避重试**：API 请求失败时自动重试，间隔逐步增大
-- **安全后备**：当 AI 不可用时，自动切换到安全的后备转速
+## 简介
 
-## 支持的 AI 模型
+**FanControl.AIPlugin** 是 [FanControl](https://getfancontrol.com/) 的第三方插件，通过接入 AI 大模型（OpenAI、DeepSeek、通义千问、Ollama 等），实现基于温度数据、系统负载和使用场景的智能风扇转速控制。
 
-| 预设名称 | 服务商 | 推荐模型 | 是否需要 API Key |
-|----------|--------|----------|:----------------:|
-| `openai` | OpenAI | gpt-4o-mini | 是 |
-| `deepseek` | DeepSeek | deepseek-chat | 是 |
-| `qwen` | 阿里云通义千问 | qwen-turbo | 是 |
-| `zhipu` | 智谱 AI | glm-4-flash | 是 |
-| `moonshot` | 月之暗面 Kimi | moonshot-v1-8k | 是 |
-| `siliconflow` | 硅基流动 | Qwen/Qwen2.5-7B-Instruct | 是 |
-| `groq` | Groq | llama-3.1-8b-instant | 是 |
-| `ollama` | Ollama (本地) | llama3 | **否** |
-| `lmstudio` | LM Studio (本地) | local-model | **否** |
+AI 会综合分析当前温度、温度变化趋势、CPU/GPU 负载等信息，为每个风扇通道推荐最佳转速，在散热性能和噪音控制之间取得最佳平衡。
 
-您也可以不使用预设，手动填写任何兼容 OpenAI API 格式的端点地址。
+## 核心特性
 
-## 安装说明
+| 编号 | 功能 | 说明 |
+|:----:|------|------|
+| 1 | 多模型支持 | 9 种预设 + 自定义模型，兼容所有 OpenAI API 格式 |
+| 2 | 场景模式 | 静音/均衡/性能/游戏/自定义，一键切换控制策略 |
+| 3 | 紧急安全保护 | 超温自动全速运转，绕过 AI 直接保护硬件 |
+| 4 | 配置热重载 | 修改配置文件后自动生效，无需重启 FanControl |
+| 5 | 独立日志 | 支持日志轮转，便于排查问题 |
+| 6 | API 用量统计 | 记录调用次数、Token 消耗、费用估算 |
+| 7 | AI 响应缓存 | 温度变化小时复用缓存，减少 API 调用 |
+| 8 | 性能监控 | 记录响应时间、成功率等统计数据 |
+| 9 | 多语言 Prompt | 支持中文/英文/日文系统提示词 |
+| 10 | 温度-风扇映射 | 指定哪些温度传感器影响哪些风扇 |
+| 11 | 系统负载感知 | 采集 CPU/GPU/内存使用率辅助 AI 决策 |
+| 12 | 学习模式 | 积累数据后生成本地规则，减少 API 依赖 |
+| 13 | 定时任务 | 按时间段自动切换场景（如白天静音、晚上游戏） |
+| 14 | Webhook 通知 | 温度异常/AI 故障时发送告警（支持企业微信/钉钉/Telegram/Discord/Slack） |
+| 15 | Web 配置面板 | 本地浏览器图形化管理界面 |
+| 16 | 风扇曲线导出 | 将 AI 历史推荐数据导出为 CSV 和 FanControl Graph 格式 |
 
-1. 从 [Releases](../../releases) 页面下载最新版本的压缩包。
-2. 将 `FanControl.AIPlugin.dll` 和 `Newtonsoft.Json.dll` 放入 FanControl 安装目录下的 `Plugins` 文件夹中。
-3. **重要**：右键点击 `FanControl.AIPlugin.dll`，选择"属性"，如果底部有"解除锁定"复选框，请勾选并点击确定。
-4. 启动 FanControl。
+## 安装
 
-## 配置指南
+### 前置要求
 
-### 快速配置（使用预设）
+- [FanControl](https://getfancontrol.com/) v200 或更高版本
+- Windows 10/11
+- .NET Framework 4.8 或 .NET 8.0 Runtime
 
-首次启动后，在 FanControl 的 `Configurations` 目录下会自动生成 `FanControl.AIPlugin.json`。
+### 安装步骤
 
-**最简配置示例（以 DeepSeek 为例）：**
+1. 从 [Releases](https://github.com/mutsuki14/FanControl-AI/releases) 下载最新版本的 `FanControl.AIPlugin.dll`
+2. 将 `FanControl.AIPlugin.dll` 复制到 FanControl 安装目录下的 `Plugins` 文件夹
+3. 启动 FanControl，插件会自动生成配置文件 `Plugins/FanControl.AIPlugin.json`
+4. 编辑配置文件，填入你的 AI 模型信息
+5. 重启 FanControl 使配置生效
+
+### 从源码编译
+
+```bash
+# 克隆仓库
+git clone https://github.com/mutsuki14/FanControl-AI.git
+cd FanControl-AI
+
+# 正式编译（需要 FanControl.Plugins.dll）
+# 将 FanControl 安装目录中的 FanControl.Plugins.dll 复制到 Dlls/ 文件夹
+mkdir Dlls
+cp "C:\Program Files\FanControl\FanControl.Plugins.dll" Dlls/
+dotnet build -c Release
+
+# 存根编译（仅用于验证代码，无需 FanControl）
+dotnet build -c Stub
+```
+
+## 快速开始
+
+### 使用预设（推荐）
+
+编辑 `Plugins/FanControl.AIPlugin.json`：
 
 ```json
 {
   "preset": "deepseek",
-  "apiKey": "sk-your-deepseek-api-key",
-  "enabled": true
+  "apiKey": "sk-your-deepseek-api-key"
 }
 ```
 
-**使用本地 Ollama（完全免费，无需 API Key）：**
+只需两行配置即可开始使用！预设会自动填充端点地址和模型名称。
+
+### 可用预设
+
+| 预设名称 | 服务商 | 端点地址 | 默认模型 | 需要 API Key |
+|----------|--------|----------|----------|:------------:|
+| `openai` | OpenAI | `https://api.openai.com/v1` | gpt-4o-mini | 是 |
+| `deepseek` | DeepSeek | `https://api.deepseek.com/v1` | deepseek-chat | 是 |
+| `qwen` | 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | qwen-turbo | 是 |
+| `zhipu` | 智谱 AI | `https://open.bigmodel.cn/api/paas/v4` | glm-4-flash | 是 |
+| `moonshot` | Moonshot | `https://api.moonshot.cn/v1` | moonshot-v1-8k | 是 |
+| `siliconflow` | SiliconFlow | `https://api.siliconflow.cn/v1` | Qwen/Qwen2.5-7B-Instruct | 是 |
+| `groq` | Groq | `https://api.groq.com/openai/v1` | llama-3.1-8b-instant | 是 |
+| `ollama` | Ollama (本地) | `http://localhost:11434` | llama3.1 | 否 |
+| `lmstudio` | LM Studio (本地) | `http://localhost:1234` | default | 否 |
+
+### 自定义模型
 
 ```json
 {
-  "preset": "ollama",
-  "modelName": "llama3",
-  "enabled": true
+  "preset": "custom",
+  "apiEndpoint": "https://your-api-endpoint.com/v1",
+  "apiKey": "your-api-key",
+  "modelName": "your-model-name"
 }
 ```
 
-### 完整配置
+## 功能详解
+
+### 1. 场景模式系统
+
+内置 5 种场景，每种场景有不同的噪音/性能优先级和温度阈值：
+
+| 场景 | 噪音优先级 | 性能优先级 | 风扇范围 | 适用场景 |
+|------|:----------:|:----------:|:--------:|----------|
+| `silent` | 9 | 3 | 15-60% | 办公、阅读 |
+| `balanced` | 5 | 5 | 20-85% | 日常使用 |
+| `performance` | 3 | 8 | 30-95% | 高负载工作 |
+| `gaming` | 2 | 9 | 35-100% | 游戏 |
+| `custom` | 自定义 | 自定义 | 0-100% | 用户自定义 |
+
+你还可以在配置文件中添加自定义场景：
 
 ```json
 {
-  "preset": "",
-  "apiEndpoint": "https://api.openai.com/v1",
-  "apiKey": "sk-your-api-key",
-  "modelName": "gpt-4o-mini",
-  "queryIntervalSeconds": 30,
-  "requestTimeoutSeconds": 15,
-  "maxRetries": 2,
-  "retryBaseDelaySeconds": 3,
-  "systemPrompt": "你是一个专业的电脑散热管理 AI 助手...",
-  "fallbackSpeedPercent": 50,
-  "enabled": true,
-  "enableDebugLog": false,
-  "temperatureSensorIds": [],
-  "maxSpeedChangePerUpdate": 10,
-  "fanChannels": []
-}
-```
-
-### 配置项说明
-
-| 配置项 | 类型 | 默认值 | 说明 |
-|--------|------|--------|------|
-| `preset` | string | `""` | 模型预设名称，设置后自动填充端点和模型名 |
-| `apiEndpoint` | string | `https://api.openai.com/v1` | API 基础地址 |
-| `apiKey` | string | - | API 密钥 |
-| `modelName` | string | `gpt-4o-mini` | 模型名称 |
-| `queryIntervalSeconds` | int | `30` | AI 查询间隔（秒），建议不低于 15 秒 |
-| `requestTimeoutSeconds` | int | `15` | 请求超时时间（秒） |
-| `maxRetries` | int | `2` | 请求失败时的最大重试次数 |
-| `retryBaseDelaySeconds` | int | `3` | 重试基础等待时间，按指数退避增长 |
-| `systemPrompt` | string | (内置) | 系统提示词，指导 AI 如何控制风扇 |
-| `fallbackSpeedPercent` | int | `50` | AI 不可用时的后备风扇转速 |
-| `enabled` | bool | `true` | 是否启用插件 |
-| `enableDebugLog` | bool | `false` | 是否记录详细的 AI 请求/响应日志 |
-| `temperatureSensorIds` | array | `[]` | 温度传感器白名单，留空则使用全部 |
-| `maxSpeedChangePerUpdate` | int | `10` | 每次更新的最大转速变化量 |
-| `fanChannels` | array | `[]` | 自定义风扇通道，留空则使用默认 4 通道 |
-
-### 自定义风扇通道
-
-默认提供 4 个控制通道（CPU、GPU、机箱 1、机箱 2）。如需自定义：
-
-```json
-{
-  "fanChannels": [
-    { "id": "cpu_fan", "name": "CPU Fan" },
-    { "id": "gpu_fan", "name": "GPU Fan" },
-    { "id": "top_fan_1", "name": "Top Exhaust 1" },
-    { "id": "top_fan_2", "name": "Top Exhaust 2" },
-    { "id": "front_fan_1", "name": "Front Intake 1" },
-    { "id": "front_fan_2", "name": "Front Intake 2" },
-    { "id": "rear_fan", "name": "Rear Exhaust" }
+  "customScenes": [
+    {
+      "name": "rendering",
+      "displayName": "Rendering Mode",
+      "description": "3D 渲染场景，全力散热",
+      "noisePriority": 1,
+      "performancePriority": 10,
+      "minFanSpeed": 50,
+      "maxFanSpeed": 100,
+      "temperatureThresholds": { "low": 30, "medium": 45, "high": 60, "critical": 75 }
+    }
   ]
 }
 ```
 
-**修改配置后，请重启 FanControl 使其生效。**
+### 2. 紧急安全保护
 
-## 在 FanControl 中使用
+当任何温度传感器超过临界温度（默认 95 度）时，插件会立即绕过 AI，强制所有风扇全速运转，直到温度降至恢复阈值（默认 80 度）以下。
 
-1. 在 FanControl 的 **Controls** 面板中，您会看到新增了以 "AI -" 开头的控制卡片。
-2. 将这些 AI 控制卡片与您实际的物理风扇进行配对。
-3. 在 **Sensors** 面板中，可以看到：
-   - **AI - Max Temperature**：当前检测到的最高温度
-   - **AI - Recommended Speed**：AI 推荐的平均转速
+```json
+{
+  "emergencyCriticalTemp": 95,
+  "emergencyRecoveryTemp": 80,
+  "emergencyFanSpeed": 100,
+  "emergencyMinDuration": 30
+}
+```
+
+### 3. 配置热重载
+
+修改配置文件后自动检测并重新加载，无需重启 FanControl。支持热更新的配置项包括：场景、定时任务、风扇映射、安全阈值、缓存参数等。
+
+### 4. 独立日志文件
+
+日志文件位于 `Plugins/FanControl.AIPlugin.log`，支持按大小自动轮转。
+
+```json
+{
+  "enableFileLog": true,
+  "logLevel": "Info",
+  "logMaxSizeMB": 10,
+  "logMaxFiles": 5
+}
+```
+
+日志级别：`Debug` > `Info` > `Warning` > `Error`
+
+### 5. API 用量统计
+
+自动记录 API 调用次数、Token 消耗和费用估算。统计数据保存在 `Plugins/FanControl.AIPlugin.usage.json`。
+
+```json
+{
+  "inputPricePer1KTokens": 0.001,
+  "outputPricePer1KTokens": 0.002
+}
+```
+
+### 6. AI 响应缓存
+
+当温度变化幅度小于阈值时，直接复用上次 AI 的推荐结果，有效减少 API 调用次数和费用。
+
+```json
+{
+  "enableCache": true,
+  "cacheTemperatureThreshold": 2.0,
+  "cacheMaxAgeSeconds": 120
+}
+```
+
+### 7. 性能监控仪表盘
+
+自动记录 AI 响应时间、成功率、平均推荐转速等统计数据，写入 `Plugins/FanControl.AIPlugin.status.json`。
+
+### 8. 多语言 Prompt
+
+支持中文（zh）、英文（en）、日文（ja）三种语言的系统提示词。AI 将使用对应语言理解和响应。
+
+```json
+{
+  "language": "zh"
+}
+```
+
+### 9. 温度-风扇映射
+
+精确指定哪些温度传感器影响哪些风扇，让 AI 做出更有针对性的决策：
+
+```json
+{
+  "fanMappings": [
+    {
+      "fanId": "ai_fan_cpu",
+      "sensorIds": ["CPU"],
+      "priority": 8,
+      "description": "CPU 风扇仅受 CPU 温度影响"
+    },
+    {
+      "fanId": "ai_fan_gpu",
+      "sensorIds": ["GPU"],
+      "priority": 9,
+      "description": "GPU 风扇仅受 GPU 温度影响"
+    }
+  ]
+}
+```
+
+### 10. 系统负载感知
+
+采集 CPU 使用率、GPU 使用率、内存使用率等系统负载数据，一并传递给 AI 辅助决策。例如 CPU 使用率很高但温度还未升高时，AI 可以提前增加风扇转速。
+
+```json
+{
+  "enableSystemLoad": true
+}
+```
+
+### 11. 学习模式
+
+插件会记录每次 AI 的温度-转速决策数据。积累足够样本后（默认 50 条），自动分析生成本地规则。当本地规则的置信度足够高时，可以直接使用本地规则而无需调用 AI API，大幅降低延迟和费用。
+
+```json
+{
+  "enableLearning": true,
+  "learningMinRecords": 50,
+  "learningConfidenceThreshold": 0.8
+}
+```
+
+### 12. 定时任务
+
+按时间段和星期自动切换场景：
+
+```json
+{
+  "scheduleRules": [
+    {
+      "name": "Office Hours",
+      "enabled": true,
+      "startTime": "09:00",
+      "endTime": "18:00",
+      "daysOfWeek": [1, 2, 3, 4, 5],
+      "sceneName": "silent",
+      "priority": 1
+    },
+    {
+      "name": "Gaming Night",
+      "enabled": true,
+      "startTime": "20:00",
+      "endTime": "23:59",
+      "daysOfWeek": [5, 6],
+      "sceneName": "gaming",
+      "priority": 2
+    }
+  ]
+}
+```
+
+`daysOfWeek` 中 0 = 周日，1 = 周一，...，6 = 周六。
+
+### 13. Webhook 通知
+
+温度异常或 AI 连续故障时，通过 Webhook 发送告警通知。支持多种平台：
+
+| 类型 | 平台 |
+|------|------|
+| `Generic` | 通用 HTTP POST |
+| `WeCom` | 企业微信机器人 |
+| `DingTalk` | 钉钉机器人 |
+| `Telegram` | Telegram Bot |
+| `Discord` | Discord Webhook |
+| `Slack` | Slack Incoming Webhook |
+
+```json
+{
+  "webhookEnabled": true,
+  "webhookUrl": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx",
+  "webhookType": "WeCom",
+  "webhookMinInterval": 300
+}
+```
+
+### 14. Web 配置面板
+
+启用后可在浏览器中访问本地管理界面，查看实时状态、切换场景、修改配置。
+
+```json
+{
+  "enableWebPanel": true,
+  "webPanelPort": 24680
+}
+```
+
+启用后访问 `http://localhost:24680/` 即可打开面板。
+
+### 15. 风扇曲线导出
+
+将 AI 的历史推荐数据导出为 CSV 文件和 FanControl 兼容的 Graph 曲线格式，供用户在脱离 AI 后继续使用。
+
+```json
+{
+  "curveExportDirectory": "C:\\FanCurves"
+}
+```
+
+留空则使用默认目录 `Plugins/FanCurveExport/`。
+
+## 完整配置参考
+
+请参考项目中的 `FanControl.AIPlugin.example.json` 文件，其中包含所有配置项及注释说明。
+
+### 基础配置项
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `preset` | string | `""` | 模型预设名称 |
+| `apiEndpoint` | string | `https://api.openai.com/v1` | API 端点地址 |
+| `apiKey` | string | - | API 密钥 |
+| `modelName` | string | `gpt-4o-mini` | 模型名称 |
+| `queryIntervalSeconds` | int | `30` | AI 查询间隔（秒） |
+| `requestTimeoutSeconds` | int | `15` | 请求超时时间（秒） |
+| `systemPrompt` | string | `""` | 自定义系统提示词（留空使用自动生成） |
+| `fallbackSpeedPercent` | int | `50` | 后备风扇转速 |
+| `enabled` | bool | `true` | 是否启用插件 |
+| `enableDebugLog` | bool | `false` | 是否记录详细日志 |
+| `maxRetries` | int | `2` | 最大重试次数 |
+| `maxSpeedChangePerUpdate` | int | `10` | 每次更新最大转速变化量 |
 
 ## 工作原理
 
 ```
-温度传感器数据 → 温度收集器（含趋势分析）
-                     ↓
-              构建 AI 请求消息
-                     ↓
-         发送到 AI 大模型 API ←→ 指数退避重试
-                     ↓
-           解析 AI 返回的 JSON
-                     ↓
-        平滑过渡应用到风扇控制器
+温度传感器 ──┐
+              ├─→ 温度收集器 ──┐
+系统负载 ────┘                 │
+                                ├─→ AI 大模型 ──→ 转速推荐 ──→ 安全校验 ──→ 平滑过渡 ──→ 风扇控制
+场景模式 ──────────────────────┘       ↑                          ↑
+                                       │                          │
+                                  响应缓存/学习引擎          紧急安全保护
 ```
 
-1. 插件每隔 N 秒（默认 30 秒）收集一次温度传感器数据。
-2. 将温度数据（含变化趋势）发送给 AI 大模型。
-3. AI 分析温度状况，返回每个风扇的推荐转速。
-4. 插件通过平滑过渡机制逐步调整风扇转速，避免突变。
-5. 如果 AI 请求失败，自动重试；连续失败则切换到后备转速。
+1. **数据采集**：收集温度传感器数据和系统负载信息
+2. **缓存检查**：如果温度变化很小，直接使用缓存结果
+3. **学习检查**：如果本地规则置信度足够，使用本地预测
+4. **AI 查询**：将数据发送给 AI 大模型，获取转速建议
+5. **安全校验**：确保推荐值在安全范围内
+6. **平滑过渡**：避免风扇转速突变，逐步调整到目标值
+7. **紧急保护**：温度超过临界值时，绕过所有逻辑直接全速
 
-## 编译源码
+## 项目结构
 
-### 正式编译（需要 FanControl.Plugins.dll）
-
-1. 克隆此仓库
-2. 从 FanControl 安装目录复制 `FanControl.Plugins.dll` 到项目的 `Dlls` 文件夹
-3. 编译：`dotnet build -c Release`
-
-### 存根编译（无需 FanControl，仅用于验证代码）
-
-```bash
-dotnet build FanControl.AIPlugin.csproj -c Stub --framework net8.0-windows
 ```
+FanControl.AIPlugin/
+├── AIPlugin.cs              # 主插件类（IPlugin2 接口实现）
+├── AIClient.cs              # AI 大模型客户端
+├── AIConfig.cs              # 配置模型
+├── ConfigManager.cs         # 配置文件管理
+├── ModelPresets.cs           # 模型预设（9 种）
+├── TemperatureCollector.cs   # 温度数据收集
+├── AIControlSensor.cs        # 风扇控制传感器
+├── AITemperatureSensor.cs    # 状态虚拟传感器
+├── SceneManager.cs           # 场景模式管理
+├── SafetyGuard.cs            # 紧急安全保护
+├── ConfigWatcher.cs          # 配置热重载
+├── FileLogger.cs             # 独立日志系统
+├── UsageTracker.cs           # API 用量统计
+├── ResponseCache.cs          # AI 响应缓存
+├── PerformanceMonitor.cs     # 性能监控
+├── PromptManager.cs          # 多语言 Prompt
+├── FanMapping.cs             # 温度-风扇映射
+├── SystemLoadCollector.cs    # 系统负载感知
+├── LearningEngine.cs         # 学习模式引擎
+├── ScheduleManager.cs        # 定时任务调度
+├── WebhookNotifier.cs        # Webhook 通知
+├── WebConfigPanel.cs         # Web 配置面板
+├── CurveExporter.cs          # 风扇曲线导出
+├── Stubs/                    # 编译验证用接口存根
+├── FanControl.AIPlugin.csproj
+├── FanControl.AIPlugin.example.json
+├── LICENSE
+└── README.md
+```
+
+## 在 FanControl 中使用
+
+1. 在 FanControl 的 **Controls** 面板中，您会看到新增了以 "AI -" 开头的控制卡片
+2. 将这些 AI 控制卡片与您实际的物理风扇进行配对
+3. 在 **Sensors** 面板中，可以看到：
+   - **AI - Max Temperature**：当前检测到的最高温度
+   - **AI - Recommended Speed**：AI 推荐的平均转速
 
 ## 常见问题
 
-**Q: AI 调用会产生费用吗？**
+**Q: 支持哪些 AI 模型？**
 
-A: 取决于您使用的模型。使用 Ollama 等本地模型完全免费。使用云端 API 会产生少量费用，默认 30 秒查询一次，每次请求的 token 消耗很小。以 DeepSeek 为例，每天约消耗不到 0.1 元。
+A: 支持所有兼容 OpenAI Chat Completions API 格式的模型，包括 OpenAI GPT 系列、DeepSeek、通义千问、智谱 GLM、Moonshot、Groq、以及通过 Ollama/LM Studio 运行的本地模型。
 
-**Q: AI 响应太慢怎么办？**
+**Q: 使用本地模型需要付费吗？**
 
-A: 可以尝试：(1) 使用更快的模型如 `deepseek-chat`、`gpt-4o-mini`；(2) 使用本地 Ollama；(3) 使用 Groq 的超高速推理 API；(4) 增大 `queryIntervalSeconds` 减少请求频率。
+A: 不需要。选择 `ollama` 或 `lmstudio` 预设，在本地运行模型即可完全免费使用。
 
-**Q: 网络断开时风扇会停转吗？**
+**Q: AI 不可用时风扇会怎样？**
 
-A: 不会。AI 请求失败时会自动使用 `fallbackSpeedPercent` 设定的后备转速（默认 50%），确保硬件安全。
+A: 插件有多层保护机制：(1) 响应缓存可在短时间内提供历史结果；(2) 学习模式可使用本地规则；(3) 连续失败后自动切换到后备转速；(4) 紧急安全保护始终生效。
+
+**Q: API 费用大约是多少？**
+
+A: 以 DeepSeek 为例，默认 30 秒查询一次，每次约消耗 500-800 tokens，每天约 2880 次查询，费用约 0.5-1 元人民币。启用缓存和学习模式后可大幅降低。
+
+**Q: 如何减少 API 调用次数？**
+
+A: (1) 增大 `queryIntervalSeconds`（如 60 秒）；(2) 启用 `enableCache` 并增大 `cacheTemperatureThreshold`；(3) 启用 `enableLearning` 让插件逐步学习本地规则。
 
 **Q: 如何查看 AI 的决策过程？**
 
-A: 将配置中的 `enableDebugLog` 设为 `true`，然后在 FanControl 的日志中查看完整的 AI 请求和响应内容。
+A: 将配置中的 `enableDebugLog` 设为 `true`，然后在 FanControl 的日志或独立日志文件中查看完整的 AI 请求和响应内容。
 
 ## 许可证
 
-[MIT License](LICENSE)
+本项目采用 [MIT License](LICENSE) 开源。
+
+## 致谢
+
+- [FanControl](https://getfancontrol.com/) - 优秀的开源风扇控制软件
+- [FanControl.Plugins](https://github.com/Rem0o/FanControl.Releases/wiki/Plugins) - 插件系统文档
