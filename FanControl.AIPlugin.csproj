@@ -9,7 +9,8 @@
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-    <Version>2.0.1</Version>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Version>2.1.0</Version>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)'=='Release'">
@@ -43,10 +44,17 @@
     <PackageReference Include="System.Management" Version="8.0.0" />
   </ItemGroup>
 
-  <!-- net48 需要显式引用 System.Net.Http 和 System.Management -->
+  <!-- net48 需要显式引用 System.Net.Http、System.Management 和 WinForms -->
   <ItemGroup Condition="'$(TargetFramework)'=='net48'">
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Management" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
   </ItemGroup>
+
+  <!-- net8.0-windows 启用 WinForms -->
+  <PropertyGroup Condition="'$(TargetFramework)'=='net8.0-windows'">
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
 
 </Project>

@@ -196,7 +196,18 @@ namespace FanControl.AIPlugin
                     Config.OutputPricePer1KTokens,
 
                     // 曲线导出
-                    Config.CurveExportDirectory
+                    Config.CurveExportDirectory,
+
+                    // 曲线优化
+                    Config.OptimizerMinSpeed,
+                    Config.OptimizerMaxSpeed,
+                    Config.OptimizerSpeedStep,
+                    Config.OptimizerStabilizationTime,
+                    Config.OptimizerMeasurementTime,
+                    Config.OptimizerMaxTempRise,
+
+                    // 设置窗口
+                    Config.EnableSettingsForm
                 };
 
                 var json = JsonConvert.SerializeObject(configWithHelp, Formatting.Indented);

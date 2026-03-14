@@ -12,27 +12,15 @@ using System.Threading.Tasks;
 namespace FanControl.AIPlugin
 {
     /// <summary>
-    /// FanControl AI 插件主类。
+    /// FanControl AI 插件主类 v2.1。
     /// 实现 IPlugin2 接口，通过 AI 大模型智能控制风扇转速。
     /// 
-    /// 完整功能列表：
-    ///  1. 支持 OpenAI 兼容 API（OpenAI、DeepSeek、通义千问、Ollama 等 9 种预设）
-    ///  2. 用户可自定义模型名称、API Key 和端点地址
-    ///  3. 场景/模式系统（静音、均衡、性能、游戏、自定义）
-    ///  4. 紧急安全保护（超温自动全速）
-    ///  5. 配置文件热重载
-    ///  6. 独立日志文件（支持轮转）
-    ///  7. API 用量统计与费用估算
-    ///  8. AI 响应缓存（减少 API 调用）
-    ///  9. 性能监控仪表盘
-    /// 10. 多语言 Prompt（中文/英文/日文）
-    /// 11. 温度-风扇映射关系配置
-    /// 12. 系统负载感知（CPU/GPU/内存）
-    /// 13. 学习模式（生成本地规则，减少 API 依赖）
-    /// 14. 定时任务（按时间段自动切换场景）
-    /// 15. Webhook 通知（温度异常/AI 故障告警）
-    /// 16. Web 配置面板（本地浏览器图形化管理）
-    /// 17. 风扇曲线导出（导出为 CSV 和 FanControl Graph 格式）
+    /// v2.1 改进：
+    ///  - 修复推理模型（Step 系列）响应解析
+    ///  - EMA 平滑 + 死区控制，防止转速频繁波动
+    ///  - PID 后备控制器，AI 失败时动态调速
+    ///  - AI 最优曲线优化器
+    ///  - 内嵌 WinForms 设置窗口
     /// </summary>
 #if NET5_0_OR_GREATER
     [SupportedOSPlatform("windows")]
@@ -68,6 +56,11 @@ namespace FanControl.AIPlugin
         private WebConfigPanel? _webPanel;
         private CurveExporter? _curveExporter;
 
+        // v2.1 新增模块
+        private CurveOptimizer? _curveOptimizer;
+        private SettingsForm? _settingsForm;
+        private Thread? _settingsFormThread;
+
         // 运行状态
         private Stopwatch? _queryStopwatch;
         private CancellationTokenSource? _cts;
@@ -77,7 +70,15 @@ namespace FanControl.AIPlugin
         private int _consecutiveFailures;
         private int _statusWriteCounter;
         private const int MAX_CONSECUTIVE_FAILURES = 5;
-        private const int STATUS_WRITE_INTERVAL = 10; // 每 10 次查询写一次状态文件
+        private const int STATUS_WRITE_INTERVAL = 10;
+
+        // 当前风扇转速（供 SettingsForm 读取）
+        private Dictionary<string, int> _currentSpeeds = new Dictionary<string, int>();
+
+        // 日志缓冲（供 SettingsForm 读取）
+        private readonly List<string> _logBuffer = new List<string>();
+        private const int MAX_LOG_BUFFER = 500;
+        private readonly object _logLock = new object();
 
         // 默认风扇通道
         private static readonly (string Id, string Name)[] DefaultFanChannels = new[]
@@ -104,7 +105,7 @@ namespace FanControl.AIPlugin
         {
             try
             {
-                Log("Initializing AI Fan Control plugin v2.0...");
+                Log("Initializing AI Fan Control plugin v2.1...");
 
                 // 1. 加载配置
                 _configManager = new ConfigManager(Log);
@@ -197,7 +198,20 @@ namespace FanControl.AIPlugin
                 // 13. 初始化曲线导出
                 _curveExporter = new CurveExporter(LogFull, config.CurveExportDirectory);
 
-                // 14. 检查预设
+                // 14. 初始化曲线优化器
+                _curveOptimizer = new CurveOptimizer(LogFull);
+                _curveOptimizer.Config = new OptimizationConfig
+                {
+                    MinTestSpeed = config.OptimizerMinSpeed,
+                    MaxTestSpeed = config.OptimizerMaxSpeed,
+                    SpeedStepSize = config.OptimizerSpeedStep,
+                    StabilizationTimeSeconds = config.OptimizerStabilizationTime,
+                    MeasurementTimeSeconds = config.OptimizerMeasurementTime,
+                    MaxTempRiseThreshold = config.OptimizerMaxTempRise
+                };
+                _curveOptimizer.OnOptimizationComplete = OnOptimizationComplete;
+
+                // 15. 检查预设
                 if (!string.IsNullOrWhiteSpace(config.Preset) &&
                     config.Preset.ToLowerInvariant() != "custom")
                 {
@@ -208,7 +222,7 @@ namespace FanControl.AIPlugin
                         Log($"Warning: Unknown preset '{config.Preset}'.");
                 }
 
-                // 15. 验证 API Key
+                // 16. 验证 API Key
                 var needsApiKey = true;
                 if (!string.IsNullOrWhiteSpace(config.Preset))
                 {
@@ -230,7 +244,7 @@ namespace FanControl.AIPlugin
                         $"Restart FanControl after configuration.");
                 }
 
-                // 16. 创建 AI 客户端
+                // 17. 创建 AI 客户端
                 _aiClient = new AIClient(config, LogFull)
                 {
                     SceneManager = _sceneManager,
@@ -239,29 +253,35 @@ namespace FanControl.AIPlugin
                     UsageTracker = _usageTracker
                 };
 
-                // 17. 创建温度收集器
+                // 18. 创建温度收集器
                 _tempCollector = new TemperatureCollector(LogFull);
 
-                // 18. 初始化配置热重载
+                // 19. 初始化配置热重载
                 _configWatcher = new ConfigWatcher(
                     _configManager.GetConfigPath(),
                     () => OnConfigReloaded(),
                     LogFull);
                 _configWatcher.Start();
 
-                // 19. 启动 Web 配置面板
+                // 20. 启动 Web 配置面板
                 if (config.EnableWebPanel)
                 {
                     InitializeWebPanel(config);
                 }
 
-                // 20. 初始化运行状态
+                // 21. 启动设置窗口（在独立 STA 线程中）
+                if (config.EnableSettingsForm)
+                {
+                    InitializeSettingsForm();
+                }
+
+                // 22. 初始化运行状态
                 _queryStopwatch = Stopwatch.StartNew();
                 _cts = new CancellationTokenSource();
                 _consecutiveFailures = 0;
                 _initialized = true;
 
-                Log("AI Fan Control plugin v2.0 initialized successfully.");
+                Log("AI Fan Control plugin v2.1 initialized successfully.");
                 Log($"  Model: {config.ModelName}");
                 Log($"  Endpoint: {config.ApiEndpoint}");
                 Log($"  Scene: {_sceneManager.CurrentScene.DisplayName}");
@@ -271,7 +291,9 @@ namespace FanControl.AIPlugin
                 Log($"  Learning: {(config.EnableLearning ? "ON" : "OFF")}");
                 Log($"  System load: {(config.EnableSystemLoad ? "ON" : "OFF")}");
                 Log($"  Webhook: {(config.WebhookEnabled ? "ON" : "OFF")}");
-                Log($"  Web panel: {(config.EnableWebPanel ? $"http://localhost:{config.WebPanelPort}/" : "OFF")}");
+                Log($"  Web panel: {(config.EnableWebPanel ? $"ON (port {config.WebPanelPort})" : "OFF")}");
+                Log($"  Settings form: {(config.EnableSettingsForm ? "ON" : "OFF")}");
+                Log($"  Curve optimizer: Ready");
             }
             catch (Exception ex)
             {
@@ -330,6 +352,12 @@ namespace FanControl.AIPlugin
                 container.TempSensors.Add(_aiStatusSensor);
 
                 Log($"Registered {_controlSensors.Count} fan channel(s) and 2 status sensor(s).");
+
+                // 如果设置窗口已创建，显示提示
+                if (_settingsForm != null)
+                {
+                    Log("Settings form available. Use FanControl menu or tray icon to access.");
+                }
             }
             catch (Exception ex)
             {
@@ -373,6 +401,19 @@ namespace FanControl.AIPlugin
                     }
                 }
 
+                // 如果曲线优化器正在运行，使用优化器的转速
+                if (_curveOptimizer != null && _curveOptimizer.IsRunning && _tempCollector != null)
+                {
+                    var temperatures = _tempCollector.GetTemperaturesWithTrends();
+                    var optimizerSpeeds = _curveOptimizer.Update(temperatures);
+                    if (optimizerSpeeds != null)
+                    {
+                        ApplyRecommendations(optimizerSpeeds);
+                        _currentSpeeds = new Dictionary<string, int>(optimizerSpeeds);
+                        return; // 优化器运行时跳过 AI 查询
+                    }
+                }
+
                 // 紧急安全保护检查
                 if (_safetyGuard != null && _tempCollector != null)
                 {
@@ -383,16 +424,14 @@ namespace FanControl.AIPlugin
                     var emergencySpeed = _safetyGuard.Evaluate(temps);
                     if (emergencySpeed.HasValue)
                     {
-                        // 紧急模式：绕过 AI，直接全速
                         ApplyEmergencySpeeds(emergencySpeed.Value);
 
-                        // Webhook 通知
                         if (_webhookNotifier != null && _safetyGuard.IsEmergencyActive)
                         {
                             var maxTemp = temps.Values.DefaultIfEmpty(0).Max();
                             _ = _webhookNotifier.NotifyEmergencyMode(maxTemp, true);
                         }
-                        return; // 紧急模式下跳过 AI 查询
+                        return;
                     }
                 }
 
@@ -436,8 +475,11 @@ namespace FanControl.AIPlugin
 
                 if (temperatures.Count == 0)
                 {
-                    LogFull("No temperature data, using fallback.");
-                    ApplyFallbackSpeeds();
+                    LogFull("No temperature data, using PID fallback.");
+                    var fanIds = _controlSensors.Select(s => s.Id).ToList();
+                    var pidSpeeds = _aiClient.GetPIDFallbackSpeeds(temperatures, fanIds);
+                    ApplyRecommendations(pidSpeeds);
+                    _currentSpeeds = new Dictionary<string, int>(pidSpeeds);
                     return;
                 }
 
@@ -451,7 +493,7 @@ namespace FanControl.AIPlugin
                         .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
                 }
 
-                var fanIds = _controlSensors.Select(s => s.Id).ToList();
+                var fanIds2 = _controlSensors.Select(s => s.Id).ToList();
                 var sceneName = _sceneManager?.CurrentSceneName ?? "balanced";
 
                 // 尝试使用缓存
@@ -461,6 +503,7 @@ namespace FanControl.AIPlugin
                     {
                         sw.Stop();
                         ApplyRecommendations(cachedSpeeds);
+                        _currentSpeeds = new Dictionary<string, int>(cachedSpeeds);
                         _perfMonitor?.Record(sw.ElapsedMilliseconds, true, cachedSpeeds, temperatures, sceneName, true);
                         return;
                     }
@@ -469,11 +512,10 @@ namespace FanControl.AIPlugin
                 // 尝试使用学习模式的本地规则
                 if (config.EnableLearning && _learningEngine != null)
                 {
-                    if (_learningEngine.TryGetLocalPrediction(temperatures, fanIds, sceneName, out var localSpeeds) && localSpeeds != null)
+                    if (_learningEngine.TryGetLocalPrediction(temperatures, fanIds2, sceneName, out var localSpeeds) && localSpeeds != null)
                     {
                         sw.Stop();
 
-                        // 安全校验
                         if (_safetyGuard != null && _sceneManager != null)
                         {
                             var rawTemps = temperatures
@@ -484,6 +526,7 @@ namespace FanControl.AIPlugin
                         }
 
                         ApplyRecommendations(localSpeeds);
+                        _currentSpeeds = new Dictionary<string, int>(localSpeeds);
                         _responseCache?.Update(temperatures, localSpeeds);
                         _perfMonitor?.Record(sw.ElapsedMilliseconds, true, localSpeeds, temperatures, sceneName, true);
                         return;
@@ -492,7 +535,7 @@ namespace FanControl.AIPlugin
 
                 // 调用 AI
                 var recommendations = await _aiClient.GetFanSpeedRecommendationAsync(
-                    temperatures, fanIds, _cts.Token);
+                    temperatures, fanIds2, _cts.Token);
 
                 sw.Stop();
 
@@ -519,6 +562,7 @@ namespace FanControl.AIPlugin
 
                 // 应用推荐
                 ApplyRecommendations(recommendations);
+                _currentSpeeds = new Dictionary<string, int>(recommendations);
 
                 // 更新缓存
                 _responseCache?.Update(temperatures, recommendations);
@@ -554,11 +598,22 @@ namespace FanControl.AIPlugin
 
                 if (_consecutiveFailures >= MAX_CONSECUTIVE_FAILURES)
                 {
-                    Log("Too many failures, switching to fallback mode.");
-                    ApplyFallbackSpeeds();
+                    Log("Too many failures, switching to PID fallback mode.");
+                    // 使用 PID 后备控制器代替固定 50%
+                    if (_aiClient != null && _tempCollector != null)
+                    {
+                        var temps = _tempCollector.GetTemperaturesWithTrends();
+                        var fanIds3 = _controlSensors.Select(s => s.Id).ToList();
+                        var pidSpeeds = _aiClient.GetPIDFallbackSpeeds(temps, fanIds3);
+                        ApplyRecommendations(pidSpeeds);
+                        _currentSpeeds = new Dictionary<string, int>(pidSpeeds);
+                    }
+                    else
+                    {
+                        ApplyFallbackSpeeds();
+                    }
                     _consecutiveFailures = 0;
 
-                    // Webhook 通知
                     if (_webhookNotifier != null)
                     {
                         _ = _webhookNotifier.NotifyAIFailure(ex.Message, MAX_CONSECUTIVE_FAILURES);
@@ -608,6 +663,28 @@ namespace FanControl.AIPlugin
         }
 
         /// <summary>
+        /// 曲线优化完成回调。
+        /// </summary>
+        private void OnOptimizationComplete(List<CurvePoint> optimalCurve)
+        {
+            LogFull($"Curve optimization complete! {optimalCurve.Count} optimal points found.");
+
+            // 导出到 CurveExporter
+            if (_curveExporter != null)
+            {
+                var records = optimalCurve.Select(p => new LearningRecord
+                {
+                    Timestamp = p.MeasurementTime,
+                    Temperatures = new Dictionary<string, float> { { "max", p.Temperature } },
+                    Speeds = _controlSensors.ToDictionary(s => s.Id, s => p.SpeedPercent)
+                }).ToList();
+
+                var fanIds = _controlSensors.Select(s => s.Id).ToList();
+                _curveExporter.ExportSummary(records, fanIds);
+            }
+        }
+
+        /// <summary>
         /// 配置热重载回调。
         /// </summary>
         private void OnConfigReloaded()
@@ -617,7 +694,6 @@ namespace FanControl.AIPlugin
                 var config = _configManager!.Reload();
                 LogFull("Config reloaded, applying changes...");
 
-                // 更新各模块配置
                 _sceneManager?.LoadFromConfig(config.CustomScenes);
                 _scheduleManager?.LoadFromConfig(config.ScheduleRules);
                 _fanMapping?.LoadFromConfig(config.FanMappings);
@@ -640,6 +716,19 @@ namespace FanControl.AIPlugin
                 {
                     _usageTracker.InputPricePer1KTokens = config.InputPricePer1KTokens;
                     _usageTracker.OutputPricePer1KTokens = config.OutputPricePer1KTokens;
+                }
+
+                if (_curveOptimizer != null)
+                {
+                    _curveOptimizer.Config = new OptimizationConfig
+                    {
+                        MinTestSpeed = config.OptimizerMinSpeed,
+                        MaxTestSpeed = config.OptimizerMaxSpeed,
+                        SpeedStepSize = config.OptimizerSpeedStep,
+                        StabilizationTimeSeconds = config.OptimizerStabilizationTime,
+                        MeasurementTimeSeconds = config.OptimizerMeasurementTime,
+                        MaxTempRiseThreshold = config.OptimizerMaxTempRise
+                    };
                 }
 
                 LogFull("Config changes applied successfully.");
@@ -695,7 +784,96 @@ namespace FanControl.AIPlugin
         }
 
         /// <summary>
-        /// 导出学习曲线（供外部调用）。
+        /// 初始化设置窗口（在独立 STA 线程中创建 WinForms 窗口）。
+        /// </summary>
+        private void InitializeSettingsForm()
+        {
+            try
+            {
+                _settingsFormThread = new Thread(() =>
+                {
+                    try
+                    {
+                        _settingsForm = new SettingsForm
+                        {
+                            GetConfig = () => _configManager?.Config ?? new AIConfig(),
+                            SaveConfig = config => _configManager?.SaveConfig(config),
+                            GetTemperatures = () => _tempCollector?.GetTemperaturesWithTrends() ?? new Dictionary<string, float>(),
+                            GetCurrentSpeeds = () => new Dictionary<string, int>(_currentSpeeds),
+                            GetCurrentScene = () => _sceneManager?.CurrentSceneName ?? "unknown",
+                            SwitchScene = name => _sceneManager?.SwitchScene(name),
+                            GetPerformance = () => _perfMonitor?.GetSummary() ?? new PerformanceSummary(),
+                            GetSessionStats = () => _usageTracker?.CurrentSession ?? new UsageStats(),
+                            GetLifetimeStats = () => _usageTracker?.Lifetime ?? new UsageStats(),
+                            GetEmergencyStatus = () => _safetyGuard?.IsEmergencyActive ?? false,
+                            StartOptimization = () =>
+                            {
+                                var fanIds = _controlSensors.Select(s => s.Id).ToList();
+                                _curveOptimizer?.Start(fanIds);
+                            },
+                            StopOptimization = () => _curveOptimizer?.Stop(),
+                            IsOptimizationRunning = () => _curveOptimizer?.IsRunning ?? false,
+                            GetOptimizationStatus = () => _curveOptimizer?.CurrentStatus ?? "Idle",
+                            GetOptimizationProgress = () => _curveOptimizer?.Progress ?? 0,
+                            GetRecentLogs = () =>
+                            {
+                                lock (_logLock)
+                                {
+                                    return new List<string>(_logBuffer);
+                                }
+                            }
+                        };
+
+                        // 窗口创建后隐藏，等待用户通过 FanControl 菜单打开
+                        _settingsForm.Show();
+                        _settingsForm.Hide();
+
+                        // 启动消息循环
+                        System.Windows.Forms.Application.Run();
+                    }
+                    catch (Exception ex)
+                    {
+                        LogFull($"Settings form thread error: {ex.Message}");
+                    }
+                });
+
+                _settingsFormThread.SetApartmentState(ApartmentState.STA);
+                _settingsFormThread.IsBackground = true;
+                _settingsFormThread.Name = "AIPlugin_SettingsForm";
+                _settingsFormThread.Start();
+
+                LogFull("Settings form initialized on STA thread.");
+            }
+            catch (Exception ex)
+            {
+                LogFull($"Failed to initialize settings form: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 显示设置窗口（可从外部调用）。
+        /// </summary>
+        public void ShowSettings()
+        {
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                try
+                {
+                    _settingsForm.Invoke(new Action(() =>
+                    {
+                        _settingsForm.Show();
+                        _settingsForm.BringToFront();
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    LogFull($"Failed to show settings form: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// 导出学习曲线。
         /// </summary>
         public List<string> ExportLearnedCurves()
         {
@@ -703,14 +881,8 @@ namespace FanControl.AIPlugin
                 return new List<string>();
 
             var fanIds = _controlSensors.Select(s => s.Id).ToList();
-
-            // 触发分析
             _learningEngine.AnalyzeAndLearn();
-
-            // 需要通过反射或公开属性获取记录
-            // 这里通过导出摘要来间接实现
             _curveExporter.ExportSummary(new List<LearningRecord>(), fanIds);
-
             return new List<string> { _curveExporter.GetExportDirectory() };
         }
 
@@ -725,10 +897,28 @@ namespace FanControl.AIPlugin
 
                 _cts?.Cancel();
 
+                // 停止曲线优化
+                _curveOptimizer?.Stop();
+
                 // 等待当前 AI 任务
                 if (_currentAITask != null && !_currentAITask.IsCompleted)
                 {
                     try { _currentAITask.Wait(TimeSpan.FromSeconds(5)); }
+                    catch { }
+                }
+
+                // 关闭设置窗口
+                if (_settingsForm != null && !_settingsForm.IsDisposed)
+                {
+                    try
+                    {
+                        _settingsForm.Invoke(new Action(() =>
+                        {
+                            _settingsForm.Close();
+                            _settingsForm.Dispose();
+                            System.Windows.Forms.Application.ExitThread();
+                        }));
+                    }
                     catch { }
                 }
 
@@ -783,6 +973,7 @@ namespace FanControl.AIPlugin
         private void Log(string message)
         {
             _logger.Log($"[AI Fan Control] {message}");
+            AddToLogBuffer(message);
         }
 
         /// <summary>
@@ -792,6 +983,20 @@ namespace FanControl.AIPlugin
         {
             _logger.Log($"[AI Fan Control] {message}");
             _fileLogger?.Info(message);
+            AddToLogBuffer(message);
+        }
+
+        /// <summary>
+        /// 添加日志到缓冲区（供 SettingsForm 读取）。
+        /// </summary>
+        private void AddToLogBuffer(string message)
+        {
+            lock (_logLock)
+            {
+                _logBuffer.Add($"[{DateTime.Now:HH:mm:ss}] {message}");
+                while (_logBuffer.Count > MAX_LOG_BUFFER)
+                    _logBuffer.RemoveAt(0);
+            }
         }
 
         public void Dispose()

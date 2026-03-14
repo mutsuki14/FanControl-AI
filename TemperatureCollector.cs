@@ -16,6 +16,7 @@ namespace FanControl.AIPlugin
     ///   2. 备选使用 WMI/OpenHardwareMonitor 共享数据
     ///   3. 最后尝试 WMI Win32_TemperatureProbe
     /// 
+    /// 包含智能过滤：自动排除 SMU 偏移值、无效传感器等异常数据。
     /// 同时维护温度历史记录，用于趋势分析。
     /// </summary>
 #if NET5_0_OR_GREATER
@@ -36,6 +37,29 @@ namespace FanControl.AIPlugin
         private bool _wmiChecked;
         private bool _wmiAvailable;
 
+        // 传感器过滤黑名单关键字（不区分大小写匹配）
+        private static readonly string[] SensorBlacklistKeywords = new[]
+        {
+            "SMU",                  // AMD SMU 偏移值，不是实际温度
+            "Offset",              // 温度偏移值
+            "Distance to TjMax",   // 距离最高温度的差值，不是温度
+            "TjMax",               // 最高温度规格值，固定不变
+            "Thermal Margin",      // 温度余量
+        };
+
+        // 传感器名称黑名单（精确匹配，不区分大小写）
+        private static readonly string[] SensorExactBlacklist = new[]
+        {
+            "Core Max",            // 重复的聚合值
+            "Core Average",        // 重复的聚合值
+            "CCD Max",             // 重复的聚合值
+            "CCD Average",         // 重复的聚合值
+        };
+
+        // 合理温度范围
+        private const float MIN_VALID_TEMPERATURE = 10.0f;   // 低于 10°C 视为异常
+        private const float MAX_VALID_TEMPERATURE = 125.0f;  // 高于 125°C 视为异常
+
         /// <summary>
         /// 当前温度数据快照。
         /// </summary>
@@ -55,7 +79,12 @@ namespace FanControl.AIPlugin
             ? CurrentTemperatures.Values.Average()
             : 0f;
 
-        public TemperatureCollector(Action<string>? logAction = null, int historySize = 10)
+        /// <summary>
+        /// 被过滤掉的传感器数量（用于调试）。
+        /// </summary>
+        public int FilteredSensorCount { get; private set; }
+
+        public TemperatureCollector(Action<string>? logAction = null, int historySize = 30)
         {
             _logAction = logAction;
             _historySize = historySize;
@@ -70,6 +99,10 @@ namespace FanControl.AIPlugin
         {
             try
             {
+                // 每次更新前清空当前数据，重新采集
+                CurrentTemperatures.Clear();
+                FilteredSensorCount = 0;
+
                 // 策略 1：使用 LibreHardwareMonitorLib（FanControl 自带）
                 if (!_lhmInitialized)
                 {
@@ -102,6 +135,65 @@ namespace FanControl.AIPlugin
                 _logAction?.Invoke($"[TempCollector] Update error: {ex.Message}");
             }
         }
+
+        #region 传感器过滤
+
+        /// <summary>
+        /// 检查传感器名称是否应该被过滤掉。
+        /// </summary>
+        private bool ShouldFilterSensor(string sensorName, string hardwareName)
+        {
+            if (string.IsNullOrWhiteSpace(sensorName)) return true;
+
+            // 关键字黑名单匹配
+            foreach (var keyword in SensorBlacklistKeywords)
+            {
+                if (sensorName.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            // 精确名称黑名单匹配
+            foreach (var exactName in SensorExactBlacklist)
+            {
+                if (string.Equals(sensorName.Trim(), exactName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 检查温度值是否在合理范围内。
+        /// </summary>
+        private bool IsValidTemperature(float temperature)
+        {
+            return temperature >= MIN_VALID_TEMPERATURE && temperature <= MAX_VALID_TEMPERATURE;
+        }
+
+        /// <summary>
+        /// 对传感器名称进行智能归类，生成更友好的显示名称。
+        /// </summary>
+        private string NormalizeSensorName(string hardwareName, string sensorName)
+        {
+            // 移除多余的空格
+            var hw = hardwareName.Trim();
+            var sensor = sensorName.Trim();
+
+            // 如果传感器名称已经包含硬件类型信息，直接使用
+            if (sensor.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                sensor.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return SanitizeSensorId(sensor);
+            }
+
+            return SanitizeSensorId($"{hw}_{sensor}");
+        }
+
+        #endregion
 
         #region LibreHardwareMonitor（策略 1）
 
@@ -223,6 +315,7 @@ namespace FanControl.AIPlugin
 
         /// <summary>
         /// 从硬件对象中读取温度类型的传感器。
+        /// 包含智能过滤：排除 SMU 偏移值、无效温度等。
         /// </summary>
         private void ReadSensorsFromHardware(object hardware)
         {
@@ -257,10 +350,24 @@ namespace FanControl.AIPlugin
                     var sensorName = nameProp?.GetValue(sensor)?.ToString() ?? "Unknown";
                     var value = valueProp?.GetValue(sensor);
 
-                    if (value is float floatVal && floatVal > 0 && floatVal < 150)
+                    // 过滤：检查传感器名称是否在黑名单中
+                    if (ShouldFilterSensor(sensorName, hwName))
                     {
-                        // 生成唯一的传感器 ID
-                        var sensorId = SanitizeSensorId($"{hwName}_{sensorName}");
+                        FilteredSensorCount++;
+                        continue;
+                    }
+
+                    if (value is float floatVal)
+                    {
+                        // 过滤：检查温度值是否在合理范围内
+                        if (!IsValidTemperature(floatVal))
+                        {
+                            FilteredSensorCount++;
+                            continue;
+                        }
+
+                        // 生成友好的传感器 ID
+                        var sensorId = NormalizeSensorName(hwName, sensorName);
                         UpdateTemperature(sensorId, floatVal);
                     }
                 }
@@ -294,7 +401,7 @@ namespace FanControl.AIPlugin
             }
             catch
             {
-                // 也尝试 LibreHardwareMonitor 的 WMI 命名空间
+                // 也尝试 LibreHardwareMonitor WMI 命名空间
                 try
                 {
                     using (var searcher = new ManagementObjectSearcher(
@@ -337,15 +444,26 @@ namespace FanControl.AIPlugin
                                 var parent = obj["Parent"]?.ToString() ?? "";
                                 var value = Convert.ToSingle(obj["Value"]);
 
-                                if (value > 0 && value < 150)
+                                // 过滤黑名单传感器
+                                if (ShouldFilterSensor(name, parent))
+                                {
+                                    FilteredSensorCount++;
+                                    continue;
+                                }
+
+                                if (IsValidTemperature(value))
                                 {
                                     // 从 parent 路径提取硬件名
                                     var hwName = parent.Contains("/")
                                         ? parent.Substring(parent.LastIndexOf('/') + 1)
                                         : parent;
 
-                                    var sensorId = SanitizeSensorId($"{hwName}_{name}");
+                                    var sensorId = NormalizeSensorName(hwName, name);
                                     UpdateTemperature(sensorId, value);
+                                }
+                                else
+                                {
+                                    FilteredSensorCount++;
                                 }
                             }
                         }
@@ -384,7 +502,7 @@ namespace FanControl.AIPlugin
                         // WMI 返回的是十分之一开尔文
                         var tempCelsius = (tempKelvin / 10.0f) - 273.15f;
 
-                        if (tempCelsius > 0 && tempCelsius < 150)
+                        if (IsValidTemperature(tempCelsius))
                         {
                             var instanceName = obj["InstanceName"]?.ToString() ?? $"ThermalZone_{index}";
                             var sensorId = SanitizeSensorId($"ACPI_{instanceName}");
@@ -478,6 +596,39 @@ namespace FanControl.AIPlugin
         }
 
         /// <summary>
+        /// 获取关键温度摘要（CPU 最高、GPU 最高、整体最高）。
+        /// 用于 PID 控制器等需要简化输入的场景。
+        /// </summary>
+        public TemperatureSummary GetSummary()
+        {
+            var summary = new TemperatureSummary();
+
+            foreach (var kvp in CurrentTemperatures)
+            {
+                if (kvp.Key.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    kvp.Key.IndexOf("Core", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (kvp.Value > summary.CpuMaxTemp)
+                        summary.CpuMaxTemp = kvp.Value;
+                }
+                else if (kvp.Key.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (kvp.Value > summary.GpuMaxTemp)
+                        summary.GpuMaxTemp = kvp.Value;
+                }
+
+                if (kvp.Value > summary.OverallMaxTemp)
+                    summary.OverallMaxTemp = kvp.Value;
+            }
+
+            summary.OverallAvgTemp = CurrentTemperatures.Count > 0
+                ? CurrentTemperatures.Values.Average()
+                : 0f;
+
+            return summary;
+        }
+
+        /// <summary>
         /// 清除所有温度数据。
         /// </summary>
         public void Clear()
@@ -533,5 +684,16 @@ namespace FanControl.AIPlugin
         }
 
         #endregion
+    }
+
+    /// <summary>
+    /// 温度摘要，用于 PID 控制器等简化场景。
+    /// </summary>
+    public class TemperatureSummary
+    {
+        public float CpuMaxTemp { get; set; }
+        public float GpuMaxTemp { get; set; }
+        public float OverallMaxTemp { get; set; }
+        public float OverallAvgTemp { get; set; }
     }
 }

@@ -28,9 +28,6 @@ namespace FanControl.AIPlugin
         /// <summary>
         /// 从学习引擎数据导出风扇曲线。
         /// </summary>
-        /// <param name="records">历史记录</param>
-        /// <param name="fanIds">风扇 ID 列表</param>
-        /// <returns>导出文件路径列表</returns>
         public List<string> ExportFromLearningData(
             List<LearningRecord> records,
             List<string> fanIds)
@@ -50,7 +47,6 @@ namespace FanControl.AIPlugin
                     Directory.CreateDirectory(_exportDirectory);
                 }
 
-                // 按场景分组导出
                 var sceneGroups = records.GroupBy(r => r.SceneName);
 
                 foreach (var sceneGroup in sceneGroups)
@@ -59,15 +55,14 @@ namespace FanControl.AIPlugin
 
                     foreach (var fanId in fanIds)
                     {
-                        // 收集该风扇在该场景下的温度-转速数据点
-                        var dataPoints = new List<CurvePoint>();
+                        var dataPoints = new List<ExportCurvePoint>();
 
                         foreach (var record in sceneGroup)
                         {
                             if (!record.Speeds.ContainsKey(fanId)) continue;
 
                             var maxTemp = record.Temperatures.Values.DefaultIfEmpty(0).Max();
-                            dataPoints.Add(new CurvePoint
+                            dataPoints.Add(new ExportCurvePoint
                             {
                                 Temperature = maxTemp,
                                 Speed = record.Speeds[fanId]
@@ -76,14 +71,11 @@ namespace FanControl.AIPlugin
 
                         if (dataPoints.Count < 3) continue;
 
-                        // 生成平滑曲线（按温度区间取平均）
                         var curve = GenerateSmoothedCurve(dataPoints);
 
-                        // 导出 CSV
                         var csvPath = ExportCsv(curve, fanId, sceneName);
                         if (csvPath != null) exportedFiles.Add(csvPath);
 
-                        // 导出 FanControl Graph 格式
                         var graphPath = ExportFanControlGraph(curve, fanId, sceneName);
                         if (graphPath != null) exportedFiles.Add(graphPath);
                     }
@@ -100,21 +92,71 @@ namespace FanControl.AIPlugin
         }
 
         /// <summary>
+        /// 从曲线优化器的结果导出。
+        /// </summary>
+        public List<string> ExportFromOptimizationData(
+            List<CurvePoint> optimizationPoints,
+            List<string> fanIds,
+            string sceneName = "optimized")
+        {
+            var exportedFiles = new List<string>();
+
+            if (optimizationPoints == null || optimizationPoints.Count == 0)
+            {
+                _logAction?.Invoke("[CurveExport] No optimization data to export.");
+                return exportedFiles;
+            }
+
+            try
+            {
+                if (!Directory.Exists(_exportDirectory))
+                {
+                    Directory.CreateDirectory(_exportDirectory);
+                }
+
+                foreach (var fanId in fanIds)
+                {
+                    var dataPoints = optimizationPoints.Select(p => new ExportCurvePoint
+                    {
+                        Temperature = p.Temperature,
+                        Speed = p.SpeedPercent
+                    }).ToList();
+
+                    var curve = GenerateSmoothedCurve(dataPoints);
+
+                    var csvPath = ExportCsv(curve, fanId, sceneName);
+                    if (csvPath != null) exportedFiles.Add(csvPath);
+
+                    var graphPath = ExportFanControlGraph(curve, fanId, sceneName);
+                    if (graphPath != null) exportedFiles.Add(graphPath);
+                }
+
+                _logAction?.Invoke($"[CurveExport] Exported {exportedFiles.Count} optimization files to {_exportDirectory}");
+            }
+            catch (Exception ex)
+            {
+                _logAction?.Invoke($"[CurveExport] Optimization export failed: {ex.Message}");
+            }
+
+            return exportedFiles;
+        }
+
+        /// <summary>
         /// 生成平滑曲线（按 5°C 区间取平均值）。
         /// </summary>
-        private List<CurvePoint> GenerateSmoothedCurve(List<CurvePoint> rawPoints)
+        private List<ExportCurvePoint> GenerateSmoothedCurve(List<ExportCurvePoint> rawPoints)
         {
             var buckets = rawPoints
                 .GroupBy(p => ((int)p.Temperature / 5) * 5)
                 .OrderBy(g => g.Key)
-                .Select(g => new CurvePoint
+                .Select(g => new ExportCurvePoint
                 {
                     Temperature = g.Key,
                     Speed = (int)Math.Round(g.Average(p => p.Speed))
                 })
                 .ToList();
 
-            // 确保曲线单调递增（温度越高，转速不应降低）
+            // 确保曲线单调递增
             for (int i = 1; i < buckets.Count; i++)
             {
                 if (buckets[i].Speed < buckets[i - 1].Speed)
@@ -128,7 +170,7 @@ namespace FanControl.AIPlugin
             {
                 if (buckets[0].Temperature > 20)
                 {
-                    buckets.Insert(0, new CurvePoint
+                    buckets.Insert(0, new ExportCurvePoint
                     {
                         Temperature = 20,
                         Speed = Math.Max(0, buckets[0].Speed - 10)
@@ -137,7 +179,7 @@ namespace FanControl.AIPlugin
 
                 if (buckets.Last().Temperature < 90)
                 {
-                    buckets.Add(new CurvePoint
+                    buckets.Add(new ExportCurvePoint
                     {
                         Temperature = 90,
                         Speed = Math.Min(100, buckets.Last().Speed + 10)
@@ -151,7 +193,7 @@ namespace FanControl.AIPlugin
         /// <summary>
         /// 导出为 CSV 格式。
         /// </summary>
-        private string? ExportCsv(List<CurvePoint> curve, string fanId, string sceneName)
+        private string? ExportCsv(List<ExportCurvePoint> curve, string fanId, string sceneName)
         {
             try
             {
@@ -180,9 +222,8 @@ namespace FanControl.AIPlugin
 
         /// <summary>
         /// 导出为 FanControl Graph 曲线 JSON 格式。
-        /// 此格式可以被用户参考来手动配置 FanControl 的 Graph 曲线。
         /// </summary>
-        private string? ExportFanControlGraph(List<CurvePoint> curve, string fanId, string sceneName)
+        private string? ExportFanControlGraph(List<ExportCurvePoint> curve, string fanId, string sceneName)
         {
             try
             {
@@ -195,7 +236,7 @@ namespace FanControl.AIPlugin
                 {
                     description = $"AI-generated fan curve for {fanId} in {sceneName} mode",
                     generatedAt = DateTime.Now.ToString("o"),
-                    source = "FanControl.AIPlugin Learning Engine",
+                    source = "FanControl.AIPlugin",
                     fanId,
                     sceneName,
                     points = curve.Select(p => new
@@ -251,7 +292,6 @@ namespace FanControl.AIPlugin
                     sb.AppendLine("| Temperature Range | " + string.Join(" | ", fanIds) + " |");
                     sb.AppendLine("|" + string.Join("|", Enumerable.Repeat("---", fanIds.Count + 1)) + "|");
 
-                    // 按温度区间统计
                     var tempBuckets = sceneGroup
                         .GroupBy(r => ((int)r.Temperatures.Values.DefaultIfEmpty(0).Max() / 10) * 10)
                         .OrderBy(g => g.Key);
@@ -302,7 +342,10 @@ namespace FanControl.AIPlugin
         }
     }
 
-    public class CurvePoint
+    /// <summary>
+    /// 导出用曲线数据点（CurveExporter 内部使用）。
+    /// </summary>
+    public class ExportCurvePoint
     {
         public float Temperature { get; set; }
         public int Speed { get; set; }

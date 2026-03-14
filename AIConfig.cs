@@ -217,6 +217,38 @@ namespace FanControl.AIPlugin
         [JsonProperty("curveExportDirectory")]
         public string CurveExportDirectory { get; set; } = "";
 
+        // ========== 曲线优化 ==========
+
+        /// <summary>曲线优化测试最低转速（%）。</summary>
+        [JsonProperty("optimizerMinSpeed")]
+        public int OptimizerMinSpeed { get; set; } = 20;
+
+        /// <summary>曲线优化测试最高转速（%）。</summary>
+        [JsonProperty("optimizerMaxSpeed")]
+        public int OptimizerMaxSpeed { get; set; } = 100;
+
+        /// <summary>曲线优化转速步进（%）。</summary>
+        [JsonProperty("optimizerSpeedStep")]
+        public int OptimizerSpeedStep { get; set; } = 5;
+
+        /// <summary>曲线优化每步稳定等待时间（秒）。</summary>
+        [JsonProperty("optimizerStabilizationTime")]
+        public int OptimizerStabilizationTime { get; set; } = 30;
+
+        /// <summary>曲线优化每步测量时间（秒）。</summary>
+        [JsonProperty("optimizerMeasurementTime")]
+        public int OptimizerMeasurementTime { get; set; } = 60;
+
+        /// <summary>曲线优化最大允许温度上升（°C）。</summary>
+        [JsonProperty("optimizerMaxTempRise")]
+        public float OptimizerMaxTempRise { get; set; } = 5.0f;
+
+        // ========== 设置窗口 ==========
+
+        /// <summary>是否启用设置窗口（在 FanControl 中显示设置按钮）。</summary>
+        [JsonProperty("enableSettingsForm")]
+        public bool EnableSettingsForm { get; set; } = true;
+
         /// <summary>
         /// 应用预设配置（如果设置了 preset 字段）。
         /// </summary>
