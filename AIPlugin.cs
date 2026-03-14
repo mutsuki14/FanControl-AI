@@ -3,6 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+#if NET5_0_OR_GREATER
+using System.Runtime.Versioning;
+#endif
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -31,6 +34,9 @@ namespace FanControl.AIPlugin
     /// 16. Web 配置面板（本地浏览器图形化管理）
     /// 17. 风扇曲线导出（导出为 CSV 和 FanControl Graph 格式）
     /// </summary>
+#if NET5_0_OR_GREATER
+    [SupportedOSPlatform("windows")]
+#endif
     public class AIPlugin : IPlugin2, IDisposable
     {
         private readonly IPluginLogger _logger;
@@ -344,7 +350,7 @@ namespace FanControl.AIPlugin
                 var config = _configManager.Config;
 
                 // 更新温度数据
-                _tempCollector?.UpdateFromSensorFiles();
+                _tempCollector?.Update();
 
                 // 更新系统负载
                 _systemLoad?.Update();
@@ -758,6 +764,7 @@ namespace FanControl.AIPlugin
                 _controlSensors.Clear();
                 _maxTempSensor = null;
                 _aiStatusSensor = null;
+                _tempCollector?.Close();
                 _tempCollector?.Clear();
                 _queryStopwatch?.Stop();
                 _initialized = false;
